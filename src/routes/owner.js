@@ -1,8 +1,8 @@
 // Platform Owner Routes (/api/v1/owner/*)
-// Strictly guarded by requirePlatformOwner
+// Strictly guarded by requirePlatformOwner (Phase 2.1 Hardened)
 'use strict';
 
-const { uuidv4, hashPassword } = require('../lib/crypto');
+const { uuidv4, hashPassword, hashSha256 } = require('../lib/crypto');
 const { query, queryOne, execute, batch } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
 const { validateOnboardingPayload } = require('../lib/validation');
@@ -60,43 +60,41 @@ async function handleListTenants(req, env) {
   return jsonRes({ ok: true, count: tenants.length, tenants }, 200);
 }
 
-async function handleGetTenantById(req, env, tenantId) {
-  const tenant = await queryOne(
-    env.DB,
-    `SELECT * FROM tenants WHERE id = ? AND deleted_at IS NULL`,
-    [tenantId]
-  );
-
-  if (!tenant) {
-    return jsonRes({ error: 'NOT_FOUND', message: 'Company tenant not found.' }, 404);
-  }
+async function loadTenantBundle(db, tenantId) {
+  const tenant = await queryOne(db, `SELECT * FROM tenants WHERE id = ? AND deleted_at IS NULL`, [tenantId]);
+  if (!tenant) return null;
 
   const [settings, limits, commercial, subscription, products, modules, adminContact, onboarding, auditLogs] = await Promise.all([
-    queryOne(env.DB, 'SELECT * FROM tenant_settings WHERE tenant_id = ?', [tenantId]),
-    queryOne(env.DB, 'SELECT * FROM seat_limits WHERE tenant_id = ?', [tenantId]),
-    queryOne(env.DB, 'SELECT * FROM tenant_commercial_configurations WHERE tenant_id = ?', [tenantId]),
-    queryOne(env.DB, 'SELECT * FROM tenant_subscription_configurations WHERE tenant_id = ?', [tenantId]),
-    query(env.DB, 'SELECT * FROM tenant_product_access WHERE tenant_id = ?', [tenantId]),
-    query(env.DB, 'SELECT * FROM tenant_module_access WHERE tenant_id = ?', [tenantId]),
-    queryOne(env.DB, 'SELECT * FROM tenant_admin_contacts WHERE tenant_id = ?', [tenantId]),
-    queryOne(env.DB, 'SELECT * FROM tenant_onboarding_records WHERE tenant_id = ?', [tenantId]),
-    query(env.DB, 'SELECT * FROM audit_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 20', [tenantId])
+    queryOne(db, 'SELECT * FROM tenant_settings WHERE tenant_id = ?', [tenantId]),
+    queryOne(db, 'SELECT * FROM seat_limits WHERE tenant_id = ?', [tenantId]),
+    queryOne(db, 'SELECT * FROM tenant_commercial_configurations WHERE tenant_id = ?', [tenantId]),
+    queryOne(db, 'SELECT * FROM tenant_subscription_configurations WHERE tenant_id = ?', [tenantId]),
+    query(db, 'SELECT * FROM tenant_product_access WHERE tenant_id = ?', [tenantId]),
+    query(db, 'SELECT * FROM tenant_module_access WHERE tenant_id = ?', [tenantId]),
+    queryOne(db, 'SELECT * FROM tenant_admin_contacts WHERE tenant_id = ?', [tenantId]),
+    queryOne(db, 'SELECT * FROM tenant_onboarding_records WHERE tenant_id = ?', [tenantId]),
+    query(db, 'SELECT * FROM audit_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 20', [tenantId])
   ]);
 
-  return jsonRes({
-    ok: true,
-    tenant,
-    settings,
-    limits,
-    commercial,
-    subscription,
-    products,
-    modules,
-    adminContact,
-    onboarding,
-    auditLogs
-  }, 200);
+  return { tenant, settings, limits, commercial, subscription, products, modules, adminContact, onboarding, auditLogs };
 }
+
+async function handleGetTenantById(req, env, tenantId) {
+  const bundle = await loadTenantBundle(env.DB, tenantId);
+  if (!bundle) {
+    return jsonRes({ error: 'NOT_FOUND', message: 'Company tenant not found.' }, 404);
+  }
+  return jsonRes({ ok: true, ...bundle }, 200);
+}
+
+const TENANT_STATUS_MAP = {
+  draft: 'trial',
+  pending_activation: 'pending_payment',
+  trial: 'trial',
+  active: 'active',
+  suspended: 'suspended',
+  expired: 'cancelled'
+};
 
 // Phase 2 Full Atomic Company Onboarding + Legacy Phase 1 Fixture Compatibility
 async function handleCreateTenant(req, env, user) {
@@ -112,18 +110,35 @@ async function handleCreateTenant(req, env, user) {
     return await handleLegacyFixtureTenantCreate(req, env, user, body);
   }
 
-  // Phase 2 Full Onboarding Wizard Flow
   const isDraft = body.onboardingState === 'draft';
   const idempotencyKey = req.headers.get('x-idempotency-key') || body.idempotencyKey || null;
 
-  // 1. Idempotency Check
+  // 1. Server-Side Validation & Normalization FIRST (so we hash normalized payload)
+  const { valid, errors, normalized } = validateOnboardingPayload(body, { isDraft });
+  if (!valid) {
+    return jsonRes({
+      error: 'VALIDATION_ERROR',
+      message: 'Please fix the highlighted validation errors.',
+      errors
+    }, 400);
+  }
+
+  // 2. Server-Side Authoritative Idempotency Request Hash
+  const requestHash = idempotencyKey ? await hashSha256(JSON.stringify({ isDraft, normalized })) : null;
+
   if (idempotencyKey) {
     const existingOnboard = await queryOne(
       env.DB,
-      'SELECT tenant_id FROM tenant_onboarding_records WHERE idempotency_key = ?',
+      'SELECT tenant_id, request_hash FROM tenant_onboarding_records WHERE idempotency_key = ?',
       [idempotencyKey]
     );
     if (existingOnboard) {
+      if (existingOnboard.request_hash && existingOnboard.request_hash !== requestHash) {
+        return jsonRes({
+          error: 'IDEMPOTENCY_KEY_REUSED',
+          message: 'This idempotency key has already been used with a different request payload.'
+        }, 422);
+      }
       const existingTenant = await queryOne(env.DB, 'SELECT id, company_name, company_code, status FROM tenants WHERE id = ?', [existingOnboard.tenant_id]);
       return jsonRes({
         ok: true,
@@ -134,19 +149,9 @@ async function handleCreateTenant(req, env, user) {
     }
   }
 
-  // 2. Server-Side Validation & Normalization
-  const { valid, errors, normalized } = validateOnboardingPayload(body, { isDraft });
-  if (!valid) {
-    return jsonRes({
-      error: 'VALIDATION_ERROR',
-      message: 'Please fix the highlighted validation errors.',
-      errors
-    }, 400);
-  }
-
   const { company, commercial, limits, subscription, adminContact, documents, products, modules } = normalized;
 
-  // 3. Duplicate Protection (Company Code, GSTIN, Company Name)
+  // 3. Duplicate Protection Pre-Checks (Backed by DB Unique Indexes)
   const existingCode = await queryOne(
     env.DB,
     'SELECT id FROM tenants WHERE company_code = ? AND deleted_at IS NULL',
@@ -163,7 +168,7 @@ async function handleCreateTenant(req, env, user) {
   if (company.gstNumber) {
     const existingGst = await queryOne(
       env.DB,
-      'SELECT id, company_name FROM tenants WHERE gst_number = ? AND deleted_at IS NULL',
+      'SELECT id, company_name FROM tenants WHERE UPPER(TRIM(gst_number)) = ? AND deleted_at IS NULL',
       [company.gstNumber]
     );
     if (existingGst) {
@@ -175,7 +180,6 @@ async function handleCreateTenant(req, env, user) {
     }
   }
 
-  // Warn / block exact duplicate company name unless explicitly overridden
   if (!body.allowDuplicateName) {
     const existingName = await queryOne(
       env.DB,
@@ -200,19 +204,10 @@ async function handleCreateTenant(req, env, user) {
   }
 
   const tenantId = uuidv4();
-  const tenantStatusMap = {
-    draft: 'trial',
-    pending_activation: 'pending_payment',
-    trial: 'trial',
-    active: 'active',
-    suspended: 'suspended',
-    expired: 'cancelled'
-  };
-  const tenantStatus = isDraft ? 'trial' : (tenantStatusMap[subscription.status] || 'active');
+  const tenantStatus = isDraft ? 'trial' : (TENANT_STATUS_MAP[subscription.status] || 'active');
 
   // 5. Build Atomic D1 Batch Transaction
   const statements = [
-    // 5a. Tenants root record
     {
       sql: `INSERT INTO tenants (
               id, company_name, legal_name, company_code, company_type, gst_number, pan_number,
@@ -232,13 +227,11 @@ async function handleCreateTenant(req, env, user) {
         tenantStatus, isDraft ? 'draft' : 'completed'
       ]
     },
-    // 5b. Tenant Settings
     {
       sql: `INSERT INTO tenant_settings (tenant_id, timezone, date_format, currency, updated_at)
             VALUES (?, 'Asia/Kolkata', 'DD/MM/YYYY', ?, CURRENT_TIMESTAMP)`,
       params: [tenantId, billingCalc.currency]
     },
-    // 5c. Seat Limits (Phase 1 + Phase 2 limit extensions)
     {
       sql: `INSERT INTO seat_limits (
               tenant_id, purchased_employees, used_employees, purchased_users, used_users,
@@ -252,7 +245,6 @@ async function handleCreateTenant(req, env, user) {
         limits.maxAdmins, limits.additionalSeatPolicy, limits.seatRequestEnabled
       ]
     },
-    // 5d. Commercial Configuration (Integer Minor Units)
     {
       sql: `INSERT INTO tenant_commercial_configurations (
               id, tenant_id, currency, employee_billing_method, purchased_employee_limit, billable_employees,
@@ -279,7 +271,6 @@ async function handleCreateTenant(req, env, user) {
         billingCalc.taxableAmountMinor, billingCalc.gstAmountMinor, billingCalc.totalRecurringMinor
       ]
     },
-    // 5e. Subscription Configuration
     {
       sql: `INSERT INTO tenant_subscription_configurations (
               id, tenant_id, subscription_name, subscription_type, custom_plan_name,
@@ -293,7 +284,6 @@ async function handleCreateTenant(req, env, user) {
         subscription.trialEndDate, subscription.gracePeriodDays, subscription.status
       ]
     },
-    // 5f. Company Admin Contact (Pending Phase 3 — NO password, NO automatic user activation)
     {
       sql: `INSERT INTO tenant_admin_contacts (
               id, tenant_id, full_name, email, mobile, designation, invitation_status, created_at, updated_at
@@ -306,15 +296,14 @@ async function handleCreateTenant(req, env, user) {
         adminContact.designation || 'Company Admin'
       ]
     },
-    // 5g. Onboarding & Agreement Record
     {
       sql: `INSERT INTO tenant_onboarding_records (
-              id, tenant_id, idempotency_key, onboarding_state, agreement_required, agreement_status,
+              id, tenant_id, idempotency_key, request_hash, onboarding_state, agreement_required, agreement_status,
               agreement_date, contract_start_date, contract_end_date, document_categories_json,
               document_notes, created_by, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       params: [
-        uuidv4(), tenantId, idempotencyKey, isDraft ? 'draft' : 'completed',
+        uuidv4(), tenantId, idempotencyKey, requestHash, isDraft ? 'draft' : 'completed',
         documents.agreementRequired ? 1 : 0, documents.agreementStatus,
         documents.agreementDate, documents.contractStartDate, documents.contractEndDate,
         JSON.stringify(documents.categories), documents.notes || null, user.id
@@ -322,7 +311,6 @@ async function handleCreateTenant(req, env, user) {
     }
   ];
 
-  // 5h. Product Access
   for (const prod of products) {
     if (!prod || !prod.productKey) continue;
     statements.push({
@@ -332,7 +320,6 @@ async function handleCreateTenant(req, env, user) {
     });
   }
 
-  // 5i. Module Access
   for (const mod of modules) {
     if (!mod || !mod.productKey || !mod.moduleKey) continue;
     statements.push({
@@ -346,7 +333,6 @@ async function handleCreateTenant(req, env, user) {
     });
   }
 
-  // 5j. Audit Log inside the same atomic batch
   statements.push({
     sql: `INSERT INTO audit_logs (
             id, tenant_id, actor_id, actor_email, action, entity_type, entity_id,
@@ -369,7 +355,31 @@ async function handleCreateTenant(req, env, user) {
     ]
   });
 
-  await batch(env.DB, statements);
+  try {
+    await batch(env.DB, statements);
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.includes('UNIQUE constraint failed') || msg.includes('SQLITE_CONSTRAINT_UNIQUE')) {
+      if (idempotencyKey) {
+        const winner = await queryOne(env.DB, 'SELECT tenant_id, request_hash FROM tenant_onboarding_records WHERE idempotency_key = ?', [idempotencyKey]);
+        if (winner) {
+          if (winner.request_hash && winner.request_hash !== requestHash) {
+            return jsonRes({ error: 'IDEMPOTENCY_KEY_REUSED', message: 'This idempotency key has already been used with a different request payload.' }, 422);
+          }
+          const winTenant = await queryOne(env.DB, 'SELECT id, company_name, company_code, status FROM tenants WHERE id = ?', [winner.tenant_id]);
+          return jsonRes({ ok: true, idempotentReplay: true, message: 'Tenant already created for this idempotency key.', tenant: winTenant }, 200);
+        }
+      }
+      if (msg.includes('gst_number') || msg.includes('idx_tenants_gst_unique')) {
+        return jsonRes({ error: 'DUPLICATE_GSTIN', message: `GSTIN '${company.gstNumber}' is already registered.` }, 409);
+      }
+      if (msg.includes('company_code')) {
+        return jsonRes({ error: 'DUPLICATE_COMPANY_CODE', message: `Company code '${company.companyCode}' is already registered.` }, 409);
+      }
+      return jsonRes({ error: 'DUPLICATE_RECORD', message: 'A duplicate company record already exists.' }, 409);
+    }
+    throw err;
+  }
 
   return jsonRes({
     ok: true,
@@ -386,9 +396,9 @@ async function handleCreateTenant(req, env, user) {
   }, 201);
 }
 
-// PUT /api/v1/owner/tenants/:tenantId (Full Update)
+// PUT /api/v1/owner/tenants/:tenantId (Full Atomic Update with Preservation & Old-Value Audit)
 async function handleUpdateTenant(req, env, user, tenantId) {
-  const existing = await queryOne(env.DB, 'SELECT id, company_code, gst_number FROM tenants WHERE id = ? AND deleted_at IS NULL', [tenantId]);
+  const existing = await loadTenantBundle(env.DB, tenantId);
   if (!existing) {
     return jsonRes({ error: 'NOT_FOUND', message: 'Tenant not found.' }, 404);
   }
@@ -400,30 +410,72 @@ async function handleUpdateTenant(req, env, user, tenantId) {
     return jsonRes({ error: 'INVALID_JSON', message: 'Malformed JSON payload.' }, 400);
   }
 
-  const isDraft = body.onboardingState === 'draft';
-  const { valid, errors, normalized } = validateOnboardingPayload(body, { isDraft });
+  const isDraft = body.onboardingState !== undefined ? (body.onboardingState === 'draft') : (existing.tenant.onboarding_status === 'draft');
+  const { valid, errors, normalized } = validateOnboardingPayload(body, { isDraft, existing });
   if (!valid) {
     return jsonRes({ error: 'VALIDATION_ERROR', message: 'Validation failed.', errors }, 400);
   }
 
   const { company, commercial, limits, subscription, adminContact, documents, products, modules } = normalized;
 
-  // Check unique code collision against OTHER tenants
-  if (company.companyCode !== existing.company_code) {
+  // P2-06: Reject reducing purchased limits below active usage cleanly with 409 Conflict
+  const usedEmployees = existing.limits ? existing.limits.used_employees : 0;
+  const usedUsers = existing.limits ? existing.limits.used_users : 0;
+  if (limits.purchasedEmployees < usedEmployees || limits.purchasedUsers < usedUsers) {
+    return jsonRes({
+      error: 'LIMIT_BELOW_CURRENT_USAGE',
+      message: `Cannot reduce purchased limits below active usage (Employees: ${usedEmployees} used vs ${limits.purchasedEmployees} requested; Users: ${usedUsers} used vs ${limits.purchasedUsers} requested).`,
+      currentUsage: { usedEmployees, usedUsers }
+    }, 409);
+  }
+
+  if (company.companyCode !== existing.tenant.company_code) {
     const codeCollision = await queryOne(env.DB, 'SELECT id FROM tenants WHERE company_code = ? AND id != ? AND deleted_at IS NULL', [company.companyCode, tenantId]);
     if (codeCollision) {
       return jsonRes({ error: 'DUPLICATE_COMPANY_CODE', message: `Company code '${company.companyCode}' is already taken.` }, 409);
     }
   }
 
-  if (company.gstNumber && company.gstNumber !== existing.gst_number) {
-    const gstCollision = await queryOne(env.DB, 'SELECT id FROM tenants WHERE gst_number = ? AND id != ? AND deleted_at IS NULL', [company.gstNumber, tenantId]);
+  if (company.gstNumber && company.gstNumber !== existing.tenant.gst_number) {
+    const gstCollision = await queryOne(env.DB, 'SELECT id FROM tenants WHERE UPPER(TRIM(gst_number)) = ? AND id != ? AND deleted_at IS NULL', [company.gstNumber, tenantId]);
     if (gstCollision) {
       return jsonRes({ error: 'DUPLICATE_GSTIN', message: `GSTIN '${company.gstNumber}' is already registered.` }, 409);
     }
   }
 
-  const billingCalc = calculateEstimatedBilling(commercial);
+  let billingCalc;
+  try {
+    billingCalc = calculateEstimatedBilling(commercial);
+  } catch (calcErr) {
+    return jsonRes({ error: 'INVALID_PRICING', message: calcErr.message }, 400);
+  }
+
+  const updatedTenantStatus = isDraft ? 'trial' : (TENANT_STATUS_MAP[subscription.status] || existing.tenant.status);
+
+  // P2-10: Capture non-sensitive before/after values for audit trail
+  const oldAuditValues = {
+    companyName: existing.tenant.company_name,
+    companyCode: existing.tenant.company_code,
+    status: existing.tenant.status,
+    currency: existing.settings ? existing.settings.currency : 'INR',
+    purchasedEmployees: existing.limits ? existing.limits.purchased_employees : null,
+    purchasedUsers: existing.limits ? existing.limits.purchased_users : null,
+    estimatedTotalRecurringMinor: existing.commercial ? existing.commercial.estimated_total_recurring_minor : null,
+    subscriptionName: existing.subscription ? existing.subscription.subscription_name : null,
+    subscriptionStatus: existing.subscription ? existing.subscription.status : null
+  };
+
+  const newAuditValues = {
+    companyName: company.companyName,
+    companyCode: company.companyCode,
+    status: updatedTenantStatus,
+    currency: billingCalc.currency,
+    purchasedEmployees: limits.purchasedEmployees,
+    purchasedUsers: limits.purchasedUsers,
+    estimatedTotalRecurringMinor: billingCalc.totalRecurringMinor,
+    subscriptionName: subscription.subscriptionName,
+    subscriptionStatus: subscription.status
+  };
 
   const statements = [
     {
@@ -432,7 +484,7 @@ async function handleUpdateTenant(req, env, user, tenantId) {
               pan_number = ?, cin_number = ?, udyam_number = ?, industry = ?, website = ?,
               address_line1 = ?, billing_address = ?, city = ?, state = ?, country = ?, pincode = ?,
               contact_person = ?, contact_designation = ?, contact_email = ?, contact_phone = ?,
-              alternate_phone = ?, internal_notes = ?, onboarding_status = ?, updated_at = CURRENT_TIMESTAMP
+              alternate_phone = ?, internal_notes = ?, status = ?, onboarding_status = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?`,
       params: [
         company.companyName, company.legalName, company.companyCode, company.companyType || null,
@@ -440,8 +492,12 @@ async function handleUpdateTenant(req, env, user, tenantId) {
         company.industry || null, company.website || null, company.registeredAddress || null, company.billingAddress || null,
         company.city || null, company.state || null, company.country, company.pincode || null,
         company.contactPerson, company.contactDesignation || null, company.primaryEmail, company.primaryMobile,
-        company.alternateMobile || null, company.internalNotes || null, isDraft ? 'draft' : 'completed', tenantId
+        company.alternateMobile || null, company.internalNotes || null, updatedTenantStatus, isDraft ? 'draft' : 'completed', tenantId
       ]
+    },
+    {
+      sql: `UPDATE tenant_settings SET currency = ?, updated_at = CURRENT_TIMESTAMP WHERE tenant_id = ?`,
+      params: [billingCalc.currency, tenantId]
     },
     {
       sql: `UPDATE seat_limits SET
@@ -480,6 +536,19 @@ async function handleUpdateTenant(req, env, user, tenantId) {
       ]
     },
     {
+      sql: `UPDATE tenant_subscription_configurations SET
+              subscription_name = ?, subscription_type = ?, custom_plan_name = ?,
+              start_date = ?, renewal_date = ?, billing_cycle = ?, trial_enabled = ?,
+              trial_start_date = ?, trial_end_date = ?, grace_period_days = ?, status = ?,
+              updated_at = CURRENT_TIMESTAMP
+            WHERE tenant_id = ?`,
+      params: [
+        subscription.subscriptionName, subscription.subscriptionType, subscription.customPlanName,
+        subscription.startDate, subscription.renewalDate, subscription.billingCycle, subscription.trialEnabled,
+        subscription.trialStartDate, subscription.trialEndDate, subscription.gracePeriodDays, subscription.status, tenantId
+      ]
+    },
+    {
       sql: `UPDATE tenant_admin_contacts SET
               full_name = ?, email = ?, mobile = ?, designation = ?, updated_at = CURRENT_TIMESTAMP
             WHERE tenant_id = ?`,
@@ -499,7 +568,6 @@ async function handleUpdateTenant(req, env, user, tenantId) {
     }
   ];
 
-  // Safely update product/module access without deleting existing tenant operational data
   for (const prod of products) {
     if (!prod || !prod.productKey) continue;
     statements.push({
@@ -521,12 +589,33 @@ async function handleUpdateTenant(req, env, user, tenantId) {
   }
 
   statements.push({
-    sql: `INSERT INTO audit_logs (id, tenant_id, actor_id, actor_email, action, entity_type, entity_id, new_values, created_at)
-          VALUES (?, ?, ?, ?, 'TENANT_UPDATED', 'tenants', ?, ?, CURRENT_TIMESTAMP)`,
-    params: [uuidv4(), tenantId, user.id, user.email, tenantId, JSON.stringify({ companyName: company.companyName, estimatedTotalRecurringMinor: billingCalc.totalRecurringMinor })]
+    sql: `INSERT INTO audit_logs (id, tenant_id, actor_id, actor_email, action, entity_type, entity_id, old_values, new_values, ip_address, created_at)
+          VALUES (?, ?, ?, ?, 'TENANT_UPDATED', 'tenants', ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+    params: [
+      uuidv4(), tenantId, user.id, user.email, tenantId,
+      JSON.stringify(oldAuditValues), JSON.stringify(newAuditValues),
+      req.headers.get('cf-connecting-ip') || '127.0.0.1'
+    ]
   });
 
-  await batch(env.DB, statements);
+  try {
+    await batch(env.DB, statements);
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.includes('CHECK constraint failed') || msg.includes('SQLITE_CONSTRAINT_CHECK')) {
+      return jsonRes({ error: 'LIMIT_BELOW_CURRENT_USAGE', message: 'Cannot reduce purchased limits below active usage.' }, 409);
+    }
+    if (msg.includes('UNIQUE constraint failed') || msg.includes('SQLITE_CONSTRAINT_UNIQUE')) {
+      if (msg.includes('gst_number') || msg.includes('idx_tenants_gst_unique')) {
+        return jsonRes({ error: 'DUPLICATE_GSTIN', message: `GSTIN '${company.gstNumber}' is already registered.` }, 409);
+      }
+      if (msg.includes('company_code')) {
+        return jsonRes({ error: 'DUPLICATE_COMPANY_CODE', message: `Company code '${company.companyCode}' is already registered.` }, 409);
+      }
+      return jsonRes({ error: 'DUPLICATE_RECORD', message: 'Duplicate record constraint violated.' }, 409);
+    }
+    throw err;
+  }
 
   return jsonRes({
     ok: true,

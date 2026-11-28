@@ -6,7 +6,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "echo Cloudflare Worker ES module ready",
-    "test": "node test/run_all_tests.js && node test/phase2_onboarding.test.js",
+    "test": "node test/run_all_tests.js && node test/phase2_onboarding.test.js && node test/phase2_1_remediation.test.js",
     "dev": "wrangler dev"
   },
   "keywords": ["saas", "cloudflare-workers", "d1", "multi-tenant"],

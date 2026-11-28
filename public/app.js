@@ -116,15 +116,18 @@ function defaultWizardData() {
   };
 }
 
+const CYCLE_MULTIPLIERS = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12, custom: 1 };
+
 // Integer Minor-Unit Client Preview (matches backend src/lib/pricing.js)
 function computePreviewBilling(c) {
   const toMinor = v => Math.round((Number(v) || 0) * 100);
+  const mult = CYCLE_MULTIPLIERS[c.billingCycle || 'monthly'] || 1;
   const empRate = toMinor(c.perEmployeeRate);
   const usrRate = toMinor(c.perUserRate);
-  const baseFee = toMinor(c.monthlyBaseFee);
+  const baseFee = toMinor(c.monthlyBaseFee) * mult;
   const addFee = toMinor(c.additionalCharges);
-  const empCharges = c.employeeBillingMethod === 'fixed_included' ? 0 : (Number(c.billableEmployees) || 0) * empRate;
-  const usrCharges = (Number(c.billableUsers) || 0) * usrRate;
+  const empCharges = (c.employeeBillingMethod === 'fixed_included' ? 0 : (Number(c.billableEmployees) || 0) * empRate) * mult;
+  const usrCharges = ((Number(c.billableUsers) || 0) * usrRate) * mult;
   const sub = empCharges + usrCharges + baseFee + addFee;
 
   let disc = 0;
@@ -134,7 +137,7 @@ function computePreviewBilling(c) {
   const taxable = Math.max(0, sub - disc);
   const gstBps = Math.min(10000, toMinor(c.gstRatePercent));
   const gst = (c.gstEnabled && c.taxType !== 'EXEMPT') ? Math.round((taxable * gstBps) / 10000) : 0;
-  return { empCharges, usrCharges, baseFee, addFee, disc, taxable, gst, total: taxable + gst };
+  return { empCharges, usrCharges, baseFee, addFee, disc, taxable, gst, total: taxable + gst, mult };
 }
 
 async function init() {
@@ -349,7 +352,7 @@ function renderWizard() {
         <div class="billing-row billing-total"><span>Estimated Recurring Total</span><span id="pv_total">${formatMoney(calc.total, cm.currency)}</span></div>
       </div>
     </div>`;
-    ['w_cm_cur','w_cm_bemp','w_cm_erate','w_cm_busr','w_cm_urate','w_cm_base','w_cm_add','w_cm_dtype','w_cm_dval','w_cm_ttype','w_cm_gst'].forEach(id => {
+    ['w_cm_cur','w_cm_cycle','w_cm_bemp','w_cm_erate','w_cm_busr','w_cm_urate','w_cm_base','w_cm_add','w_cm_dtype','w_cm_dval','w_cm_ttype','w_cm_gst'].forEach(id => {
       $(id).oninput = () => {
         syncWizardDomToState();
         const c2 = computePreviewBilling(state.wiz.commercial);
@@ -534,6 +537,21 @@ function syncWizardDomToState() {
 }
 
 async function submitOnboarding(isDraft = false) {
+  if (state.isSubmitting) return;
+  state.isSubmitting = true;
+
+  const btnSubmit = $('btn_wiz_submit');
+  const btnDraft = $('btn_wiz_draft');
+  const btnConfirm = $('btn_confirm_ok');
+  const origSubmitText = btnSubmit.textContent;
+  const origDraftText = btnDraft.textContent;
+
+  btnSubmit.disabled = true;
+  btnDraft.disabled = true;
+  btnConfirm.disabled = true;
+  btnSubmit.textContent = 'Saving...';
+  btnDraft.textContent = 'Saving...';
+
   syncWizardDomToState();
   const payload = Object.assign({}, state.wiz, { onboardingState: isDraft ? 'draft' : 'completed' });
   try {
@@ -561,6 +579,13 @@ async function submitOnboarding(isDraft = false) {
       renderWizard();
     }
     toast(err.message, true);
+  } finally {
+    state.isSubmitting = false;
+    btnSubmit.disabled = false;
+    btnDraft.disabled = false;
+    btnConfirm.disabled = false;
+    btnSubmit.textContent = origSubmitText;
+    btnDraft.textContent = origDraftText;
   }
 }
 
@@ -722,21 +747,93 @@ $('btn_det_edit').onclick = () => {
     website: d.tenant.website || '', internalNotes: d.tenant.internal_notes || ''
   };
   if (d.limits) {
-    state.wiz.limits.purchasedEmployees = d.limits.purchased_employees;
-    state.wiz.limits.purchasedUsers = d.limits.purchased_users;
-    state.wiz.limits.maxAdmins = d.limits.max_admins;
-    state.wiz.limits.storageLimitGb = d.limits.storage_limit_gb;
+    state.wiz.limits = {
+      purchasedEmployees: d.limits.purchased_employees,
+      purchasedUsers: d.limits.purchased_users,
+      billableEmployees: d.limits.billable_employees_limit,
+      billableUsers: d.limits.billable_users_limit,
+      adminExclusion: d.limits.exclude_admin_from_billable === 1,
+      maxAdmins: d.limits.max_admins,
+      additionalSeatPolicy: d.limits.additional_seat_policy || 'approval_required',
+      seatRequestEnabled: d.limits.seat_request_enabled === 1,
+      storageLimitGb: d.limits.storage_limit_gb
+    };
   }
   if (d.commercial) {
-    state.wiz.commercial.currency = d.commercial.currency;
-    state.wiz.commercial.perEmployeeRate = (d.commercial.per_employee_rate_minor || 0) / 100;
-    state.wiz.commercial.billableEmployees = d.commercial.billable_employees;
-    state.wiz.commercial.gstRatePercent = (d.commercial.gst_rate_bps || 1800) / 100;
+    state.wiz.commercial = {
+      currency: d.commercial.currency || 'INR',
+      employeeBillingMethod: d.commercial.employee_billing_method || 'per_employee',
+      purchasedEmployees: d.commercial.purchased_employee_limit,
+      billableEmployees: d.commercial.billable_employees,
+      perEmployeeRate: (d.commercial.per_employee_rate_minor || 0) / 100,
+      purchasedUsers: d.commercial.purchased_user_limit,
+      billableUsers: d.commercial.billable_login_users,
+      perUserRate: (d.commercial.per_user_rate_minor || 0) / 100,
+      adminExclusion: d.commercial.admin_exclusion_enabled === 1,
+      monthlyBaseFee: (d.commercial.monthly_base_fee_minor || 0) / 100,
+      additionalCharges: (d.commercial.additional_charges_minor || 0) / 100,
+      setupFee: (d.commercial.setup_fee_minor || 0) / 100,
+      discountType: d.commercial.discount_type || 'none',
+      discountValue: (d.commercial.discount_value || 0) / 100,
+      billingCycle: d.commercial.billing_cycle || 'monthly',
+      customCycleDays: d.commercial.custom_cycle_days || 30,
+      subscriptionStartDate: d.commercial.subscription_start_date,
+      renewalDate: d.commercial.renewal_date,
+      billingStartDate: d.commercial.billing_start_date,
+      gracePeriodDays: d.commercial.grace_period_days,
+      paymentTerms: d.commercial.payment_terms || 'Net 15',
+      gstEnabled: d.commercial.gst_enabled === 1,
+      gstRatePercent: (d.commercial.gst_rate_bps || 1800) / 100,
+      taxType: d.commercial.tax_type || 'CGST_SGST'
+    };
+  }
+  if (d.subscription) {
+    state.wiz.subscription = {
+      subscriptionName: d.subscription.subscription_name || '',
+      subscriptionType: d.subscription.subscription_type || 'custom',
+      customPlanName: d.subscription.custom_plan_name || '',
+      startDate: d.subscription.start_date,
+      renewalDate: d.subscription.renewal_date,
+      billingCycle: d.subscription.billing_cycle || 'monthly',
+      trialEnabled: d.subscription.trial_enabled === 1,
+      trialStartDate: d.subscription.trial_start_date || '',
+      trialEndDate: d.subscription.trial_end_date || '',
+      gracePeriodDays: d.subscription.grace_period_days,
+      status: d.subscription.status || 'active'
+    };
+  }
+  if (Array.isArray(d.products)) {
+    state.wiz.products.forEach(p => {
+      const saved = d.products.find(x => x.product_key === p.productKey);
+      if (saved) p.isEnabled = saved.is_enabled === 1;
+    });
+  }
+  if (Array.isArray(d.modules)) {
+    state.wiz.modules.forEach(m => {
+      const saved = d.modules.find(x => x.product_key === m.productKey && x.module_key === m.moduleKey);
+      if (saved) {
+        m.isEnabled = saved.is_enabled === 1;
+        m.moduleLimit = saved.module_limit;
+      }
+    });
   }
   if (d.adminContact) {
     state.wiz.adminContact = {
       fullName: d.adminContact.full_name, email: d.adminContact.email,
       mobile: d.adminContact.mobile, designation: d.adminContact.designation
+    };
+  }
+  if (d.onboarding) {
+    let cats = ['GST Certificate', 'PAN', 'Agreement'];
+    try { if (d.onboarding.document_categories_json) cats = JSON.parse(d.onboarding.document_categories_json); } catch (e) {}
+    state.wiz.documents = {
+      agreementRequired: d.onboarding.agreement_required === 1,
+      agreementStatus: d.onboarding.agreement_status || 'pending',
+      agreementDate: d.onboarding.agreement_date || '',
+      contractStartDate: d.onboarding.contract_start_date || '',
+      contractEndDate: d.onboarding.contract_end_date || '',
+      categories: cats,
+      notes: d.onboarding.document_notes || ''
     };
   }
   state.wizStep = 1;

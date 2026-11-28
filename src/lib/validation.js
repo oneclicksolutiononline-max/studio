@@ -1,5 +1,7 @@
-// Server-Side Validation & Normalization Engine (Phase 2)
+// Server-Side Validation & Normalization Engine (Phase 2.1 Hardened)
 'use strict';
+
+const { toMinorUnits, toBasisPoints, CYCLE_MULTIPLIERS } = require('./pricing');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
@@ -68,8 +70,19 @@ function isValidCompanyCode(val) {
   return COMPANY_CODE_REGEX.test(normalizeUpper(val));
 }
 
-function validateOnboardingPayload(payload, { isDraft = false } = {}) {
+function pick(incoming, fallback) {
+  return incoming !== undefined ? incoming : fallback;
+}
+
+function validateOnboardingPayload(payload, { isDraft = false, existing = null } = {}) {
   const errors = {};
+  const exT = existing ? existing.tenant : null;
+  const exC = existing ? existing.commercial : null;
+  const exL = existing ? existing.limits : null;
+  const exS = existing ? existing.subscription : null;
+  const exA = existing ? existing.adminContact : null;
+  const exO = existing ? existing.onboarding : null;
+
   const company = payload.company || {};
   const commercial = payload.commercial || {};
   const limits = payload.limits || {};
@@ -82,41 +95,40 @@ function validateOnboardingPayload(payload, { isDraft = false } = {}) {
     errors.adminPassword = 'Permanent passwords cannot be set during Phase 2 onboarding. Invitations occur in Phase 3.';
   }
 
-  // Normalize Step 1: Company Info
-  const country = normalizeStr(company.country) || 'India';
+  // Step 1: Company Info (preserve existing fields on PUT when omitted)
+  const country = normalizeStr(pick(company.country, exT ? exT.country : 'India')) || 'India';
   const normCompany = {
-    companyName: normalizeStr(company.companyName),
-    legalName: normalizeStr(company.legalName) || normalizeStr(company.companyName),
-    companyCode: normalizeUpper(company.companyCode),
-    industry: normalizeStr(company.industry),
-    companyType: normalizeStr(company.companyType),
-    gstNumber: normalizeUpper(company.gstNumber),
-    panNumber: normalizeUpper(company.panNumber),
-    cinNumber: normalizeUpper(company.cinNumber),
-    udyamNumber: normalizeUpper(company.udyamNumber),
-    registeredAddress: normalizeStr(company.registeredAddress),
-    billingAddress: normalizeStr(company.billingAddress) || normalizeStr(company.registeredAddress),
-    city: normalizeStr(company.city),
-    state: normalizeStr(company.state),
-    pincode: normalizeStr(company.pincode),
+    companyName: normalizeStr(pick(company.companyName, exT ? exT.company_name : '')),
+    legalName: normalizeStr(pick(company.legalName, exT ? exT.legal_name : '')) || normalizeStr(pick(company.companyName, exT ? exT.company_name : '')),
+    companyCode: normalizeUpper(pick(company.companyCode, exT ? exT.company_code : '')),
+    industry: normalizeStr(pick(company.industry, exT ? exT.industry : '')),
+    companyType: normalizeStr(pick(company.companyType, exT ? exT.company_type : '')),
+    gstNumber: normalizeUpper(pick(company.gstNumber, exT ? (exT.gst_number || '') : '')),
+    panNumber: normalizeUpper(pick(company.panNumber, exT ? (exT.pan_number || '') : '')),
+    cinNumber: normalizeUpper(pick(company.cinNumber, exT ? (exT.cin_number || '') : '')),
+    udyamNumber: normalizeUpper(pick(company.udyamNumber, exT ? (exT.udyam_number || '') : '')),
+    registeredAddress: normalizeStr(pick(company.registeredAddress, exT ? (exT.address_line1 || '') : '')),
+    billingAddress: normalizeStr(pick(company.billingAddress, exT ? (exT.billing_address || '') : '')) || normalizeStr(pick(company.registeredAddress, exT ? (exT.address_line1 || '') : '')),
+    city: normalizeStr(pick(company.city, exT ? (exT.city || '') : '')),
+    state: normalizeStr(pick(company.state, exT ? (exT.state || '') : '')),
+    pincode: normalizeStr(pick(company.pincode, exT ? (exT.pincode || '') : '')),
     country,
-    contactPerson: normalizeStr(company.contactPerson),
-    contactDesignation: normalizeStr(company.contactDesignation),
-    primaryEmail: normalizeEmail(company.primaryEmail),
-    primaryMobile: normalizeMobile(company.primaryMobile),
-    alternateMobile: company.alternateMobile ? normalizeMobile(company.alternateMobile) : '',
-    website: normalizeStr(company.website),
-    internalNotes: normalizeStr(company.internalNotes)
+    contactPerson: normalizeStr(pick(company.contactPerson, exT ? (exT.contact_person || '') : '')),
+    contactDesignation: normalizeStr(pick(company.contactDesignation, exT ? (exT.contact_designation || '') : '')),
+    primaryEmail: normalizeEmail(pick(company.primaryEmail, exT ? (exT.contact_email || '') : '')),
+    primaryMobile: normalizeMobile(pick(company.primaryMobile, exT ? (exT.contact_phone || '') : '')),
+    alternateMobile: pick(company.alternateMobile, exT ? exT.alternate_phone : '') ? normalizeMobile(pick(company.alternateMobile, exT ? exT.alternate_phone : '')) : '',
+    website: normalizeStr(pick(company.website, exT ? (exT.website || '') : '')),
+    internalNotes: normalizeStr(pick(company.internalNotes, exT ? (exT.internal_notes || '') : ''))
   };
 
-  if (!normCompany.companyName || normCompany.companyName.length < 2) {
-    errors.companyName = 'Company name is required (min 2 characters).';
+  if (!normCompany.companyName || normCompany.companyName.length < 2 || normCompany.companyName.length > 200) {
+    errors.companyName = 'Company name must be between 2 and 200 characters.';
   }
   if (!isValidCompanyCode(normCompany.companyCode)) {
     errors.companyCode = 'Company code must be 2–20 uppercase alphanumeric characters, hyphens, or underscores.';
   }
 
-  // Required fields for non-draft submission
   if (!isDraft) {
     if (!normCompany.contactPerson) errors.contactPerson = 'Contact person is required.';
     if (!isValidEmail(normCompany.primaryEmail)) errors.primaryEmail = 'Valid primary email is required.';
@@ -128,13 +140,10 @@ function validateOnboardingPayload(payload, { isDraft = false } = {}) {
     if (!normCompany.city) errors.city = 'City is required.';
     if (!normCompany.state) errors.state = 'State is required.';
     if (!isValidPIN(normCompany.pincode, country)) errors.pincode = 'Valid PIN/postal code is required.';
-  } else {
-    if (normCompany.primaryEmail && !isValidEmail(normCompany.primaryEmail)) {
-      errors.primaryEmail = 'Invalid email format.';
-    }
+  } else if (normCompany.primaryEmail && !isValidEmail(normCompany.primaryEmail)) {
+    errors.primaryEmail = 'Invalid email format.';
   }
 
-  // Optional format validations (only validate if provided)
   if (normCompany.gstNumber && !isValidGSTIN(normCompany.gstNumber)) {
     errors.gstNumber = 'Invalid GSTIN format (expected 15-character Indian GSTIN).';
   }
@@ -149,31 +158,84 @@ function validateOnboardingPayload(payload, { isDraft = false } = {}) {
   }
 
   // Step 2 & 3: Limits & Commercials validation
-  const purchasedEmployees = Number(limits.purchasedEmployees ?? commercial.purchasedEmployees ?? 50);
-  const purchasedUsers = Number(limits.purchasedUsers ?? commercial.purchasedUsers ?? 10);
-  const billableEmployees = Number(limits.billableEmployees ?? commercial.billableEmployees ?? purchasedEmployees);
-  const billableUsers = Number(limits.billableUsers ?? commercial.billableUsers ?? purchasedUsers);
-  const maxAdmins = Number(limits.maxAdmins ?? 3);
+  const purchasedEmployees = Number(pick(limits.purchasedEmployees, pick(commercial.purchasedEmployees, exL ? exL.purchased_employees : 50)));
+  const purchasedUsers = Number(pick(limits.purchasedUsers, pick(commercial.purchasedUsers, exL ? exL.purchased_users : 10)));
+  const billableEmployees = Number(pick(limits.billableEmployees, pick(commercial.billableEmployees, exC ? exC.billable_employees : purchasedEmployees)));
+  const billableUsers = Number(pick(limits.billableUsers, pick(commercial.billableUsers, exC ? exC.billable_login_users : purchasedUsers)));
+  const maxAdmins = Number(pick(limits.maxAdmins, exL ? exL.max_admins : 3));
+  const storageLimitGb = Number(pick(limits.storageLimitGb, exL ? exL.storage_limit_gb : 5));
+  const gracePeriodDays = Number(pick(commercial.gracePeriodDays, pick(subscription.gracePeriodDays, exC ? exC.grace_period_days : 7)));
 
-  if (!Number.isInteger(purchasedEmployees) || purchasedEmployees < 1) {
-    errors.purchasedEmployees = 'Purchased employee limit must be an integer >= 1.';
+  if (!Number.isInteger(purchasedEmployees) || purchasedEmployees < 1 || purchasedEmployees > 1_000_000) {
+    errors.purchasedEmployees = 'Purchased employee limit must be an integer between 1 and 1,000,000.';
   }
-  if (!Number.isInteger(purchasedUsers) || purchasedUsers < 1) {
-    errors.purchasedUsers = 'Purchased login user limit must be an integer >= 1.';
+  if (!Number.isInteger(purchasedUsers) || purchasedUsers < 1 || purchasedUsers > 1_000_000) {
+    errors.purchasedUsers = 'Purchased login user limit must be an integer between 1 and 1,000,000.';
   }
-  if (!Number.isInteger(billableEmployees) || billableEmployees < 0) {
-    errors.billableEmployees = 'Billable employees must be an integer >= 0.';
+  if (!Number.isInteger(billableEmployees) || billableEmployees < 0 || billableEmployees > 1_000_000) {
+    errors.billableEmployees = 'Billable employees must be an integer between 0 and 1,000,000.';
   }
-  if (!Number.isInteger(billableUsers) || billableUsers < 0) {
-    errors.billableUsers = 'Billable login users must be an integer >= 0.';
+  if (!Number.isInteger(billableUsers) || billableUsers < 0 || billableUsers > 1_000_000) {
+    errors.billableUsers = 'Billable login users must be an integer between 0 and 1,000,000.';
   }
-  if (!Number.isInteger(maxAdmins) || maxAdmins < 1) {
-    errors.maxAdmins = 'Maximum admins must be at least 1.';
+  if (!Number.isInteger(maxAdmins) || maxAdmins < 1 || maxAdmins > 10000) {
+    errors.maxAdmins = 'Maximum admins must be an integer between 1 and 10,000.';
+  }
+  if (!Number.isInteger(storageLimitGb) || storageLimitGb < 1 || storageLimitGb > 100000) {
+    errors.storageLimitGb = 'Storage limit must be a positive integer.';
+  }
+  if (!Number.isInteger(gracePeriodDays) || gracePeriodDays < 0 || gracePeriodDays > 365) {
+    errors.gracePeriodDays = 'Grace period days must be an integer between 0 and 365.';
+  }
+
+  // P2-01 & P2-07: Strict Monetary & Percentage Validation (No Negatives, Safe Bounds)
+  const perEmployeeRateMajor = pick(commercial.perEmployeeRate, exC ? (exC.per_employee_rate_minor / 100) : 0);
+  const perUserRateMajor = pick(commercial.perUserRate, exC ? (exC.per_user_rate_minor / 100) : 0);
+  const monthlyBaseFeeMajor = pick(commercial.monthlyBaseFee, exC ? (exC.monthly_base_fee_minor / 100) : 0);
+  const additionalChargesMajor = pick(commercial.additionalCharges, exC ? (exC.additional_charges_minor / 100) : 0);
+  const setupFeeMajor = pick(commercial.setupFee, exC ? (exC.setup_fee_minor / 100) : 0);
+  const discountType = normalizeStr(pick(commercial.discountType, exC ? exC.discount_type : 'none')) || 'none';
+  const discountValueInput = pick(
+    commercial.discountValue,
+    exC ? (exC.discount_type === 'percentage' ? (exC.discount_value / 100) : (exC.discount_value / 100)) : 0
+  );
+  const gstRatePercent = pick(commercial.gstRatePercent, exC ? (exC.gst_rate_bps / 100) : 18);
+  const billingCycle = normalizeStr(pick(commercial.billingCycle, exC ? exC.billing_cycle : 'monthly')) || 'monthly';
+
+  const checkMoneyField = (val, key) => {
+    try { toMinorUnits(val); }
+    catch (e) { errors[key] = e.message; }
+  };
+  checkMoneyField(perEmployeeRateMajor, 'perEmployeeRate');
+  checkMoneyField(perUserRateMajor, 'perUserRate');
+  checkMoneyField(monthlyBaseFeeMajor, 'monthlyBaseFee');
+  checkMoneyField(additionalChargesMajor, 'additionalCharges');
+  checkMoneyField(setupFeeMajor, 'setupFee');
+
+  if (!['none', 'fixed', 'percentage'].includes(discountType)) {
+    errors.discountType = 'Invalid discount type.';
+  } else if (discountType === 'fixed') {
+    checkMoneyField(discountValueInput, 'discountValue');
+  } else if (discountType === 'percentage') {
+    try { toBasisPoints(discountValueInput); }
+    catch (e) { errors.discountValue = e.message; }
+  } else if (Number(discountValueInput) < 0) {
+    errors.discountValue = 'Discount value cannot be negative.';
+  }
+
+  try { toBasisPoints(gstRatePercent); }
+  catch (e) { errors.gstRatePercent = e.message; }
+
+  if (!CYCLE_MULTIPLIERS[billingCycle]) {
+    errors.billingCycle = `Invalid billing cycle. Allowed: ${Object.keys(CYCLE_MULTIPLIERS).join(', ')}`;
   }
 
   // Step 5: Subscription validation
-  const subName = normalizeStr(subscription.subscriptionName) || `${normCompany.companyName} Subscription`;
-  const subStatus = normalizeStr(subscription.status) || (isDraft ? 'draft' : 'active');
+  const defaultStart = new Date().toISOString().slice(0, 10);
+  const defaultRen = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const subName = normalizeStr(pick(subscription.subscriptionName, exS ? exS.subscription_name : '')) || `${normCompany.companyName} Subscription`;
+  const subType = normalizeStr(pick(subscription.subscriptionType, exS ? exS.subscription_type : 'custom')) || 'custom';
+  const subStatus = normalizeStr(pick(subscription.status, exS ? exS.status : (isDraft ? 'draft' : 'active')));
   const allowedSubStatuses = ['draft', 'pending_activation', 'trial', 'active', 'suspended', 'expired'];
   if (!allowedSubStatuses.includes(subStatus)) {
     errors.subscriptionStatus = `Invalid subscription status. Allowed: ${allowedSubStatuses.join(', ')}`;
@@ -181,10 +243,10 @@ function validateOnboardingPayload(payload, { isDraft = false } = {}) {
 
   // Step 6: Company Admin Contact validation
   const normAdmin = {
-    fullName: normalizeStr(adminContact.fullName) || normCompany.contactPerson,
-    email: normalizeEmail(adminContact.email) || normCompany.primaryEmail,
-    mobile: adminContact.mobile ? normalizeMobile(adminContact.mobile) : normCompany.primaryMobile,
-    designation: normalizeStr(adminContact.designation) || normCompany.contactDesignation || 'Company Admin'
+    fullName: normalizeStr(pick(adminContact.fullName, exA ? exA.full_name : normCompany.contactPerson)),
+    email: normalizeEmail(pick(adminContact.email, exA ? exA.email : normCompany.primaryEmail)),
+    mobile: normalizeMobile(pick(adminContact.mobile, exA ? exA.mobile : normCompany.primaryMobile)),
+    designation: normalizeStr(pick(adminContact.designation, exA ? exA.designation : (normCompany.contactDesignation || 'Company Admin')))
   };
 
   if (!isDraft) {
@@ -194,14 +256,15 @@ function validateOnboardingPayload(payload, { isDraft = false } = {}) {
   }
 
   // Step 7: Documents metadata
+  const exCats = exO && exO.document_categories_json ? (() => { try { return JSON.parse(exO.document_categories_json); } catch (e) { return ['GST Certificate', 'PAN', 'Agreement']; } })() : ['GST Certificate', 'PAN', 'Agreement'];
   const normDocs = {
-    agreementRequired: documents.agreementRequired !== false,
-    agreementStatus: normalizeStr(documents.agreementStatus) || 'pending',
-    agreementDate: normalizeStr(documents.agreementDate) || null,
-    contractStartDate: normalizeStr(documents.contractStartDate) || null,
-    contractEndDate: normalizeStr(documents.contractEndDate) || null,
-    categories: Array.isArray(documents.categories) ? documents.categories : ['GST Certificate', 'PAN', 'Agreement'],
-    notes: normalizeStr(documents.notes)
+    agreementRequired: pick(documents.agreementRequired, exO ? exO.agreement_required === 1 : true),
+    agreementStatus: normalizeStr(pick(documents.agreementStatus, exO ? exO.agreement_status : 'pending')) || 'pending',
+    agreementDate: pick(documents.agreementDate, exO ? exO.agreement_date : null) || null,
+    contractStartDate: pick(documents.contractStartDate, exO ? exO.contract_start_date : null) || null,
+    contractEndDate: pick(documents.contractEndDate, exO ? exO.contract_end_date : null) || null,
+    categories: Array.isArray(documents.categories) ? documents.categories : exCats,
+    notes: normalizeStr(pick(documents.notes, exO ? (exO.document_notes || '') : ''))
   };
 
   return {
@@ -210,59 +273,59 @@ function validateOnboardingPayload(payload, { isDraft = false } = {}) {
     normalized: {
       company: normCompany,
       commercial: {
-        currency: normalizeUpper(commercial.currency) || 'INR',
-        employeeBillingMethod: normalizeStr(commercial.employeeBillingMethod) || 'per_employee',
+        currency: normalizeUpper(pick(commercial.currency, exC ? exC.currency : 'INR')) || 'INR',
+        employeeBillingMethod: normalizeStr(pick(commercial.employeeBillingMethod, exC ? exC.employee_billing_method : 'per_employee')) || 'per_employee',
         purchasedEmployeeLimit: purchasedEmployees,
         billableEmployees,
-        perEmployeeRateMajor: commercial.perEmployeeRate ?? 0,
+        perEmployeeRateMajor,
         purchasedUserLimit: purchasedUsers,
         billableLoginUsers: billableUsers,
-        perUserRateMajor: commercial.perUserRate ?? 0,
-        adminExclusionEnabled: limits.adminExclusion !== false && commercial.adminExclusion !== false,
-        monthlyBaseFeeMajor: commercial.monthlyBaseFee ?? 0,
-        additionalChargesMajor: commercial.additionalCharges ?? 0,
-        setupFeeMajor: commercial.setupFee ?? 0,
-        discountType: normalizeStr(commercial.discountType) || 'none',
-        discountValueInput: commercial.discountValue ?? 0,
-        billingCycle: normalizeStr(commercial.billingCycle) || 'monthly',
-        customCycleDays: commercial.customCycleDays ? Number(commercial.customCycleDays) : null,
-        subscriptionStartDate: normalizeStr(commercial.subscriptionStartDate) || new Date().toISOString().slice(0, 10),
-        renewalDate: normalizeStr(commercial.renewalDate) || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-        billingStartDate: normalizeStr(commercial.billingStartDate) || new Date().toISOString().slice(0, 10),
-        gracePeriodDays: Number(commercial.gracePeriodDays ?? 7),
-        paymentTerms: normalizeStr(commercial.paymentTerms) || 'Net 15',
-        gstEnabled: commercial.gstEnabled !== false,
-        gstRatePercent: commercial.gstRatePercent ?? 18,
-        taxType: normalizeUpper(commercial.taxType) || 'CGST_SGST'
+        perUserRateMajor,
+        adminExclusionEnabled: pick(limits.adminExclusion, pick(commercial.adminExclusion, exC ? exC.admin_exclusion_enabled === 1 : true)),
+        monthlyBaseFeeMajor,
+        additionalChargesMajor,
+        setupFeeMajor,
+        discountType,
+        discountValueInput,
+        billingCycle,
+        customCycleDays: pick(commercial.customCycleDays, exC ? exC.custom_cycle_days : null) ? Number(pick(commercial.customCycleDays, exC ? exC.custom_cycle_days : null)) : null,
+        subscriptionStartDate: normalizeStr(pick(commercial.subscriptionStartDate, exC ? exC.subscription_start_date : defaultStart)) || defaultStart,
+        renewalDate: normalizeStr(pick(commercial.renewalDate, exC ? exC.renewal_date : defaultRen)) || defaultRen,
+        billingStartDate: normalizeStr(pick(commercial.billingStartDate, exC ? exC.billing_start_date : defaultStart)) || defaultStart,
+        gracePeriodDays,
+        paymentTerms: normalizeStr(pick(commercial.paymentTerms, exC ? exC.payment_terms : 'Net 15')) || 'Net 15',
+        gstEnabled: pick(commercial.gstEnabled, exC ? exC.gst_enabled === 1 : true),
+        gstRatePercent,
+        taxType: normalizeUpper(pick(commercial.taxType, exC ? exC.tax_type : 'CGST_SGST')) || 'CGST_SGST'
       },
       limits: {
         purchasedEmployees,
         purchasedUsers,
         billableEmployeesLimit: billableEmployees,
         billableUsersLimit: billableUsers,
-        excludeAdminFromBillable: limits.adminExclusion !== false ? 1 : 0,
+        excludeAdminFromBillable: pick(limits.adminExclusion, exL ? exL.exclude_admin_from_billable === 1 : true) ? 1 : 0,
         maxAdmins,
-        additionalSeatPolicy: normalizeStr(limits.additionalSeatPolicy) || 'approval_required',
-        seatRequestEnabled: limits.seatRequestEnabled !== false ? 1 : 0,
-        storageLimitGb: Number(limits.storageLimitGb ?? 5)
+        additionalSeatPolicy: normalizeStr(pick(limits.additionalSeatPolicy, exL ? exL.additional_seat_policy : 'approval_required')) || 'approval_required',
+        seatRequestEnabled: pick(limits.seatRequestEnabled, exL ? exL.seat_request_enabled === 1 : true) ? 1 : 0,
+        storageLimitGb
       },
       subscription: {
         subscriptionName: subName,
-        subscriptionType: normalizeStr(subscription.subscriptionType) || 'custom',
-        customPlanName: normalizeStr(subscription.customPlanName) || null,
-        startDate: normalizeStr(subscription.startDate) || normalizeStr(commercial.subscriptionStartDate) || new Date().toISOString().slice(0, 10),
-        renewalDate: normalizeStr(subscription.renewalDate) || normalizeStr(commercial.renewalDate) || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-        billingCycle: normalizeStr(subscription.billingCycle) || normalizeStr(commercial.billingCycle) || 'monthly',
-        trialEnabled: subscription.trialEnabled === true ? 1 : 0,
-        trialStartDate: normalizeStr(subscription.trialStartDate) || null,
-        trialEndDate: normalizeStr(subscription.trialEndDate) || null,
-        gracePeriodDays: Number(subscription.gracePeriodDays ?? commercial.gracePeriodDays ?? 7),
+        subscriptionType: subType,
+        customPlanName: normalizeStr(pick(subscription.customPlanName, exS ? (exS.custom_plan_name || '') : '')) || null,
+        startDate: normalizeStr(pick(subscription.startDate, exS ? exS.start_date : (pick(commercial.subscriptionStartDate, defaultStart)))) || defaultStart,
+        renewalDate: normalizeStr(pick(subscription.renewalDate, exS ? exS.renewal_date : (pick(commercial.renewalDate, defaultRen)))) || defaultRen,
+        billingCycle: normalizeStr(pick(subscription.billingCycle, exS ? exS.billing_cycle : billingCycle)) || billingCycle,
+        trialEnabled: pick(subscription.trialEnabled, exS ? exS.trial_enabled === 1 : false) ? 1 : 0,
+        trialStartDate: pick(subscription.trialStartDate, exS ? exS.trial_start_date : null) || null,
+        trialEndDate: pick(subscription.trialEndDate, exS ? exS.trial_end_date : null) || null,
+        gracePeriodDays,
         status: subStatus
       },
       adminContact: normAdmin,
       documents: normDocs,
-      products: Array.isArray(payload.products) ? payload.products : [],
-      modules: Array.isArray(payload.modules) ? payload.modules : []
+      products: Array.isArray(payload.products) ? payload.products : (existing ? existing.products.map(p => ({ productKey: p.product_key, isEnabled: p.is_enabled === 1 })) : []),
+      modules: Array.isArray(payload.modules) ? payload.modules : (existing ? existing.modules.map(m => ({ productKey: m.product_key, moduleKey: m.module_key, isEnabled: m.is_enabled === 1, moduleLimit: m.module_limit })) : [])
     }
   };
 }

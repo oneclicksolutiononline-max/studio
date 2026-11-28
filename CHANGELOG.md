@@ -4,6 +4,20 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 2.1 Security & Data Integrity Remediation] — 2026-11-28
+
+### Fixed & Hardened
+- **P2-01 & P2-07 (Pricing & Numeric Safety)**: Rejected negative rates/fees/discounts and out-of-range tax/discount percentages (`0..100`) in `src/lib/validation.js` and `src/lib/pricing.js`; added `Number.isSafeInteger` overflow checks, `MAX_SAFE_MINOR_INPUT`, and explicit `CYCLE_MULTIPLIERS`.
+- **P2-02 & P2-03 (Atomic PUT Updates & Edit Hydration)**: Fixed `handleUpdateTenant` in `src/routes/owner.js` to persist `tenant_subscription_configurations` and `tenant_settings.currency` atomically, preserve omitted fields via `existing` merge in `validation.js`, and hydrated all 8 sections (`products`, `modules`, `subscription`, `documents`, `commercial`, `limits`, `adminContact`, `company`) in `public/app.js` Edit flow.
+- **P2-04 (DB-Level GSTIN Uniqueness)**: Created `migrations/0003_phase2_constraints.sql` adding partial unique index `idx_tenants_gst_unique ON tenants(UPPER(TRIM(gst_number)))`.
+- **P2-05 (Idempotency Request Hash & Race Handling)**: Stored SHA-256 `request_hash` in `tenant_onboarding_records`; mismatched payload replays return `422 IDEMPOTENCY_KEY_REUSED`; concurrent constraint collisions replay the winner cleanly.
+- **P2-06 (Limit Reduction Guard)**: Lowering `purchasedEmployees`/`purchasedUsers` below active usage returns `409 LIMIT_BELOW_CURRENT_USAGE` cleanly without mutating any data.
+- **P2-08 (UI Double-Submit Lock)**: Added `state.isSubmitting` lock and disabled/loading states on submission buttons in `public/app.js`.
+- **P2-10 (Audit Old Values)**: Recorded non-sensitive `old_values` and `new_values` snapshots on `TENANT_UPDATED`.
+- **Tests**: Added 22 dedicated tests in `test/phase2_1_remediation.test.js` (55/55 total passing tests) + live `wrangler dev` & local D1 verification.
+
+---
+
 ## [Phase 2 Company Onboarding] — 2026-11-28
 
 ### Added
