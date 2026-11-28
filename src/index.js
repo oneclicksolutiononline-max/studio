@@ -193,7 +193,7 @@ async function handleRequest(req, env) {
   });
 }
 
-module.exports = {
+export default {
   async fetch(req, env, ctx) {
     try {
       const response = await handleRequest(req, env);
@@ -212,3 +212,4 @@ module.exports = {
     }
   }
 };
+
