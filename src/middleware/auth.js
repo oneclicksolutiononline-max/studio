@@ -31,7 +31,11 @@ async function authenticate(req, env) {
   }
 
   const secret = env.JWT_SECRET || 'dev-secret-oneclick-saas-platform-2026-key';
-  const payload = await verifyJwt(token, secret);
+  const payload = await verifyJwt(token, secret, {
+    issuer: env.JWT_ISSUER || 'https://studio.oneclicksolution.online',
+    audience: env.JWT_AUDIENCE || 'oneclick-saas',
+    requiredClaims: ['sub', 'sid']
+  });
 
   if (!payload || !payload.sub || !payload.sid) {
     return { authenticated: false, error: 'INVALID_OR_EXPIRED_TOKEN', status: 401 };

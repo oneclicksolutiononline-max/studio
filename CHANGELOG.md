@@ -4,6 +4,17 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 1.1 Security Remediation] — 2026-11-28
+
+### Security & Fixes
+- **SEC-02 (CORS Allowlisting)**: Added `src/lib/cors.js` with strict origin allowlist (`ALLOWED_ORIGINS`), localhost permitted only when `ENVIRONMENT === 'development'`, `Vary: Origin` header enforcement, and `403 CORS_ORIGIN_DENIED` rejection for unapproved origins.
+- **SEC-03 (Strict JWT Validation)**: Hardened `src/lib/jwt.js` to enforce `HS256` algorithm allowlist (rejecting `alg: none` / `RS256`), mandatory `exp`, `nbf`, `iss`, `aud`, and required `sub`/`sid` claims.
+- **SEC-04 (Atomic Quota & Batch Transactions)**: Added `CHECK (used_employees >= 0 AND used_employees <= purchased_employees)` and `CHECK (used_users >= 0 AND used_users <= purchased_users)` in `migrations/0001_phase1_foundation.sql`. Implemented `executeWithEmployeeQuota` using `db.batch()` in `src/lib/quota.js` and updated `src/routes/tenant.js` so quota updates and membership mutations roll back atomically on failure.
+- **Health & Runtime Verification**: Added `GET /api/v1/health` endpoint and verified live local execution via `wrangler dev` and `wrangler d1 execute --local`.
+- **Expanded Test Suite**: Upgraded `test/run_all_tests.js` with transactional `D1Mock.batch` (`BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK`) and 22 passing security & concurrency tests.
+
+---
+
 ## [Phase 1 Foundation] — 2026-11-28
 
 ### Added

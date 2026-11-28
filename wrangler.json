@@ -27,6 +27,7 @@
     "ENVIRONMENT": "development",
     "PLATFORM_NAME": "OneClick SaaS Platform (Studio)",
     "JWT_ISSUER": "https://studio.oneclicksolution.online",
-    "JWT_AUDIENCE": "oneclick-saas"
+    "JWT_AUDIENCE": "oneclick-saas",
+    "ALLOWED_ORIGINS": "https://studio.oneclicksolution.online"
   }
 }

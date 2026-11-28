@@ -5,6 +5,7 @@
 const { authenticate } = require('./middleware/auth');
 const { resolveTenantContext } = require('./middleware/tenant');
 const { requirePlatformOwner, requireRole } = require('./middleware/rbac');
+const { handlePreflight, applyCorsHeaders, isOriginAllowed } = require('./lib/cors');
 
 const { handleLogin, handleLogout, handleMe } = require('./routes/auth');
 const {
@@ -39,28 +40,43 @@ function applySecurityHeaders(res) {
   });
 }
 
-function handleCors(req) {
-  const origin = req.headers.get('Origin') || '*';
-  return new Response(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Tenant-Context, X-Tenant-Id',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400'
-    }
-  });
-}
-
 async function handleRequest(req, env) {
   if (req.method === 'OPTIONS') {
-    return handleCors(req);
+    return handlePreflight(req, env);
   }
 
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;
+
+  // Enforce strict Origin allowlist on API routes when Origin header is present
+  const origin = req.headers.get('Origin');
+  if (path.startsWith('/api/') && origin && !isOriginAllowed(origin, env)) {
+    return new Response(JSON.stringify({
+      error: 'CORS_ORIGIN_DENIED',
+      message: 'Origin is not allowed.'
+    }), {
+      status: 403,
+      headers: {
+        'Content-Type': 'application/json',
+        'Vary': 'Origin'
+      }
+    });
+  }
+
+  // 0. HEALTH ENDPOINT
+  if (path === '/api/v1/health' && method === 'GET') {
+    return new Response(JSON.stringify({
+      ok: true,
+      status: 'healthy',
+      service: 'oneclick-saas-api',
+      environment: env.ENVIRONMENT || 'development',
+      timestamp: new Date().toISOString()
+    }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
 
   // 1. PUBLIC AUTH ROUTES
   if (path === '/api/v1/auth/login' && method === 'POST') {
@@ -197,18 +213,17 @@ export default {
   async fetch(req, env, ctx) {
     try {
       const response = await handleRequest(req, env);
-      return applySecurityHeaders(response);
+      return applySecurityHeaders(applyCorsHeaders(req, response, env));
     } catch (err) {
       console.error('Unhandled Server Error:', err);
-      return applySecurityHeaders(
-        new Response(JSON.stringify({
-          error: 'INTERNAL_SERVER_ERROR',
-          message: 'An unexpected server error occurred.'
-        }), {
-          status: 500,
-          headers: { 'Content-Type': 'application/json' }
-        })
-      );
+      const errRes = new Response(JSON.stringify({
+        error: 'INTERNAL_SERVER_ERROR',
+        message: 'An unexpected server error occurred.'
+      }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+      return applySecurityHeaders(applyCorsHeaders(req, errRes, env));
     }
   }
 };

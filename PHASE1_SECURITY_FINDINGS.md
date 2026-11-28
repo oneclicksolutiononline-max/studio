@@ -1,6 +1,6 @@
 # OneClick SaaS Platform — Phase 1 Security Findings Report
 
-This document records all security vulnerabilities, architectural weaknesses, and configuration risks identified during the Phase 1 independent audit.
+This document records all security vulnerabilities, architectural weaknesses, and configuration risks identified during the Phase 1 independent audit and their resolution status after Phase 1.1 remediation.
 
 ---
 
@@ -8,98 +8,83 @@ This document records all security vulnerabilities, architectural weaknesses, an
 
 | Finding ID | Title | Severity | Status | Phase 2 Blocker? |
 |---|---|---|---|---|
-| **SEC-01** | Cloudflare Worker Entrypoint CommonJS Export Build Failure | **HIGH** | **RESOLVED** ✅ | Was Blocker, Fixed |
-| **SEC-02** | Overly Permissive CORS Origin Reflection with Credentials | **MEDIUM** | **OPEN** ⚠️ | No (Condition for Phase 2) |
-| **SEC-03** | JWT Token Missing Strict `iss` and `aud` Verification | **LOW** | **OPEN** ⚠️ | No |
-| **SEC-04** | Quota Reservation & Member Insert Not in Single D1 Batch Transaction | **LOW** | **OPEN** ⚠️ | No |
+| **SEC-01** | Cloudflare Worker Entrypoint CommonJS Export Build Failure | **HIGH** | **RESOLVED** ✅ | Fixed (`5f5d15f`) |
+| **SEC-02** | Overly Permissive CORS Origin Reflection with Credentials | **MEDIUM** | **RESOLVED** ✅ | Fixed (`src/lib/cors.js`) |
+| **SEC-03** | JWT Token Missing Strict `iss`, `aud`, `alg`, and Claims Verification | **LOW** | **RESOLVED** ✅ | Fixed (`src/lib/jwt.js`) |
+| **SEC-04** | Quota Reservation & Member Insert Not in Single D1 Batch Transaction | **LOW** | **RESOLVED** ✅ | Fixed (`src/lib/quota.js` + `CHECK` constraints) |
 | **SEC-05** | PBKDF2 Iteration Trade-off (100,000 Rounds vs Worker CPU Budget) | **INFORMATIONAL** | **DOCUMENTED** ℹ️ | No |
 | **SEC-06** | Dual Token Storage (HttpOnly Cookie + LocalStorage) | **INFORMATIONAL** | **DOCUMENTED** ℹ️ | No |
 | **SEC-07** | Audit Log Append-Only Design vs Cryptographic Immutability | **INFORMATIONAL** | **DOCUMENTED** ℹ️ | No |
 
 ---
 
-## Detailed Vulnerability Analysis
+## Detailed Vulnerability & Remediation Analysis
 
 ### SEC-01: Cloudflare Worker Entrypoint CommonJS Export Build Failure
-- **Finding ID**: SEC-01
-- **Severity**: **HIGH** (Release / Runtime Blocker)
-- **Status**: **RESOLVED** (Fixed in commit `5f5d15f`)
-- **File**: `src/index.js` (Line 196)
-- **Description**: The worker entrypoint originally used CommonJS `module.exports = { async fetch(...) { ... } }`. Cloudflare Wrangler (version 4.169.0) treated this as a legacy Service Worker format Worker and threw a build failure: `Unexpected external import of "node:events", "node:perf_hooks", "node:stream", and "node:tty". Your worker has no default export, which means it is assumed to be a Service Worker format Worker.`
-- **Failure Scenario**: The application could not be bundled or started in Cloudflare Worker runtime via `wrangler deploy` or `wrangler dev`.
-- **Resolution**: Replaced `module.exports = {` with ES module `export default {`. Verified via `npx wrangler deploy --dry-run` that Wrangler compiles the full worker bundle into 89.08 KiB cleanly with zero errors.
-- **Phase 2 Impact**: Resolved; not blocking.
+- **Severity**: **HIGH**
+- **Status**: **RESOLVED** ✅ (Commit `5f5d15f`)
+- **File**: `src/index.js`
+- **Resolution**: Switched entrypoint to ES module `export default { async fetch(req, env, ctx) { ... } }`. Verified with `npx wrangler deploy --dry-run` and live `wrangler dev`.
 
 ---
 
 ### SEC-02: Overly Permissive CORS Origin Reflection with Credentials
-- **Finding ID**: SEC-02
 - **Severity**: **MEDIUM**
-- **Status**: **OPEN** (Requires fix before public staging/production)
-- **File**: `src/index.js` (Lines 43–57)
-- **Description**: The CORS preflight handler dynamically reflects the incoming `Origin` request header (`const origin = req.headers.get('Origin') || '*'`) and sets `Access-Control-Allow-Credentials: 'true'`.
-- **Attack Scenario**: If a user is logged into the Studio, a malicious third-party site visited by the user could send cross-origin fetch requests with `credentials: 'include'` and read sensitive API responses.
-- **Impact**: Potential cross-origin data exposure if malicious sites query authenticated endpoints.
-- **Recommended Fix**: Validate incoming `Origin` against a strict regex or array of allowed domains (`https://studio.oneclicksolution.online`, `http://localhost:5173`, `http://localhost:8787`). If origin is not allowed, do not return `Access-Control-Allow-Credentials: true`.
-- **Phase 2 Blocker?**: No, internal APIs are protected by tenant context guards, but must be hardened during Phase 2.
+- **Status**: **RESOLVED** ✅ (Phase 1.1)
+- **Files**: `src/lib/cors.js`, `src/index.js`, `wrangler.json`
+- **Resolution**: Implemented strict configurable CORS allowlist in `src/lib/cors.js`:
+  - Production origins configured explicitly via `env.ALLOWED_ORIGINS` (`https://studio.oneclicksolution.online`).
+  - Localhost (`http://localhost:*`, `http://127.0.0.1:*`) allowed **only** when `env.ENVIRONMENT === 'development'`.
+  - No wildcard `*` ever returned when `Access-Control-Allow-Credentials: true` is set.
+  - Unapproved origins on `OPTIONS` preflight or `/api/*` requests are rejected with `403 CORS_ORIGIN_DENIED`.
+  - Always sets `Vary: Origin`.
+- **Verification**: Verified via unit tests (4/4 CORS tests passed) and live `wrangler dev` HTTP `OPTIONS` requests (approved origin -> 204, unapproved origin -> 403).
 
 ---
 
-### SEC-03: JWT Token Missing Strict `iss` and `aud` Verification
-- **Finding ID**: SEC-03
+### SEC-03: JWT Token Missing Strict `iss`, `aud`, `alg`, and Claims Verification
 - **Severity**: **LOW**
-- **Status**: **OPEN**
-- **File**: `src/lib/jwt.js` (Lines 80–105)
-- **Description**: In `verifyJwt(token, secret)`, the token's cryptographic signature, `exp`, and `nbf` are strictly validated, but `payload.iss` and `payload.aud` are not checked against configured environment variables (`env.JWT_ISSUER` and `env.JWT_AUDIENCE`).
-- **Attack Scenario**: If multiple services share the same signing secret, tokens issued for another audience might be accepted.
-- **Impact**: Low risk in Phase 1 as secrets are unique to the SaaS platform, but violates strict JWT validation principles.
-- **Recommended Fix**: In `verifyJwt`, compare `payload.iss === expectedIssuer` and `payload.aud === expectedAudience`.
-- **Phase 2 Blocker?**: No.
+- **Status**: **RESOLVED** ✅ (Phase 1.1)
+- **Files**: `src/lib/jwt.js`, `src/routes/auth.js`, `src/middleware/auth.js`
+- **Resolution**: Hardened `verifyJwt` to enforce:
+  - Explicit algorithm allowlist (`ALLOWED_ALGORITHMS = ['HS256']`); rejects `alg: 'none'`, `RS256`, or any unapproved header algorithm.
+  - Mandatory `exp` check (`payload.exp > now`) and `nbf` check (`payload.nbf <= now`).
+  - Strict `iss` and `aud` validation against `env.JWT_ISSUER` and `env.JWT_AUDIENCE`.
+  - Required claims validation (`sub` and `sid` must be non-empty strings).
+- **Verification**: Verified via 8 dedicated JWT security tests (valid token, wrong issuer, wrong audience, expired token, invalid signature, `alg: none` / `RS256`, missing `sub`/`sid`, malformed tokens). All 8/8 passed.
 
 ---
 
 ### SEC-04: Quota Reservation & Member Insert Not in Single D1 Batch Transaction
-- **Finding ID**: SEC-04
 - **Severity**: **LOW**
-- **Status**: **OPEN**
-- **File**: `src/routes/tenant.js` (Lines 125–170)
-- **Description**: In `handleAddMember`, seat reservation is executed first via an atomic conditional SQL query (`UPDATE seat_limits SET used_employees = used_employees + 1 ...`). The subsequent member insert is wrapped in a `try/catch` block that triggers compensating rollback (`releaseEmployeeSeat`).
-- **Failure Scenario**: If the Worker process abruptly terminates (e.g. out-of-memory or isolate eviction) between the quota update and member insert without executing the JavaScript `catch` handler, the seat quota remains reserved while the member was not created.
-- **Impact**: Rare potential quota desynchronization under catastrophic worker isolate crash.
-- **Recommended Fix**: Utilize Cloudflare D1's native `env.DB.batch([stmt1, stmt2])` to bundle both the conditional quota update and membership creation in a single SQLite atomic transaction.
-- **Phase 2 Blocker?**: No, catch rollback handles normal operational errors.
+- **Status**: **RESOLVED** ✅ (Phase 1.1)
+- **Files**: `migrations/0001_phase1_foundation.sql`, `src/lib/quota.js`, `src/routes/tenant.js`
+- **Resolution**:
+  - Added database-level `CHECK (used_employees >= 0 AND used_employees <= purchased_employees)` and `CHECK (used_users >= 0 AND used_users <= purchased_users)` constraints to `seat_limits`.
+  - Implemented `executeWithEmployeeQuota(db, tenantId, dependentStatements)` using `db.batch([...])` so quota reservation, new user creation, and membership insertion execute inside a single atomic SQLite/D1 transaction.
+  - Updated `handleRemoveMember` to bundle soft-delete, session revocation, and seat release inside a single atomic `db.batch([...])`.
+- **Verification**: Verified via transactional `D1Mock.batch` (`BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`), confirming downstream FK violations roll back the quota increment and concurrent requests at the final seat allow exactly 1 success and 1 `409 QUOTA_EXCEEDED`.
 
 ---
 
 ### SEC-05: PBKDF2 Iteration Trade-off (100,000 Rounds vs Worker CPU Budget)
-- **Finding ID**: SEC-05
 - **Severity**: **INFORMATIONAL**
-- **Status**: **DOCUMENTED**
-- **File**: `src/lib/crypto.js` (Line 34)
-- **Description**: PBKDF2 uses 100,000 rounds of SHA-256. OWASP guidelines recommend 600,000 rounds for server-side PBKDF2-HMAC-SHA256. However, Cloudflare Workers enforce strict CPU execution time limits (50ms on Free / Standard tier).
-- **Benchmark / Analysis**: In WebCrypto, 100,000 iterations takes ~18ms of CPU time. Increasing to 600,000 iterations would consume ~100–120ms of CPU time, exceeding the 50ms Worker limit on lower tiers.
-- **Recommended Fix**: Make iteration count configurable via `env.PBKDF2_ITERATIONS || 100000`, allowing operators on Workers Paid / Enterprise plans to scale to 600,000 without code changes.
-- **Phase 2 Blocker?**: No.
+- **Status**: **DOCUMENTED** ℹ️
+- **File**: `src/lib/crypto.js`
+- **Analysis**: 100,000 PBKDF2-HMAC-SHA256 iterations fit within Cloudflare Workers' 50ms free/standard CPU limit (~18ms). Configurable iteration policy recommended for Paid/Enterprise Workers.
 
 ---
 
 ### SEC-06: Dual Token Storage (HttpOnly Cookie + LocalStorage)
-- **Finding ID**: SEC-06
 - **Severity**: **INFORMATIONAL**
-- **Status**: **DOCUMENTED**
-- **File**: `public/index.html` (Line 265)
-- **Description**: The frontend demo stores the JWT in `localStorage` (`localStorage.setItem('saas_token', token)`) for API client demonstration, while the backend also sets a secure `HttpOnly` cookie (`saas_session`).
-- **Impact**: Storing tokens in `localStorage` makes them accessible to JavaScript, presenting an XSS exfiltration vector if malicious scripts are injected.
-- **Recommended Fix**: For production SPA builds, eliminate `localStorage` token persistence and rely strictly on `HttpOnly; SameSite=Lax; Secure` cookies with CSRF double-submit protection.
-- **Phase 2 Blocker?**: No.
+- **Status**: **DOCUMENTED** ℹ️
+- **File**: `public/index.html`
+- **Analysis**: Production SPA should rely strictly on `HttpOnly; SameSite=Lax; Secure` cookies.
 
 ---
 
 ### SEC-07: Audit Log Append-Only Design vs Cryptographic Immutability
-- **Finding ID**: SEC-07
 - **Severity**: **INFORMATIONAL**
-- **Status**: **DOCUMENTED**
+- **Status**: **DOCUMENTED** ℹ️
 - **File**: `src/lib/audit.js`
-- **Description**: The audit logging system enforces an **append-only architecture by convention**: there are no SQL update or delete statements in the codebase, and no API endpoints to modify logs. However, the log records themselves are not cryptographically hash-chained (e.g. Merkle tree).
-- **Distinction**: An append-only relational table prevents unauthorized user mutation, but a database administrator with direct SQL console access could alter rows.
-- **Phase 2 Blocker?**: No.
+- **Analysis**: Append-only by schema and API design (no update/delete APIs); not cryptographically hash-chained.

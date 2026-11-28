@@ -114,7 +114,11 @@ async function handleLogin(req, env) {
       sid: sessionId
     },
     secret,
-    900 // 15 mins
+    900, // 15 mins
+    {
+      issuer: env.JWT_ISSUER || 'https://studio.oneclicksolution.online',
+      audience: env.JWT_AUDIENCE || 'oneclick-saas'
+    }
   );
 
   // Fetch tenant memberships for this user

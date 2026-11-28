@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id, is_revoked);
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON user_sessions(refresh_token_hash);
 
--- 8. Seat Limits (Atomic Live Quota Tracker with Version Locking)
+-- 8. Seat Limits (Atomic Live Quota Tracker with Version Locking & CHECK Constraints)
 CREATE TABLE IF NOT EXISTS seat_limits (
     tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
     purchased_employees INTEGER NOT NULL DEFAULT 50,
@@ -141,7 +141,9 @@ CREATE TABLE IF NOT EXISTS seat_limits (
     storage_limit_gb INTEGER NOT NULL DEFAULT 5,
     storage_used_bytes INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (used_employees >= 0 AND used_employees <= purchased_employees),
+    CHECK (used_users >= 0 AND used_users <= purchased_users)
 );
 
 -- 9. Audit Logs (Immutable Security Audit Trail)

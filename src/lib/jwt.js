@@ -1,7 +1,9 @@
-// WebCrypto-based HMAC-SHA256 JWT Engine
+// WebCrypto-based HMAC-SHA256 JWT Engine (SEC-03 Hardened)
+// Strict algorithm allowlist, issuer, audience, expiry, nbf, and required claims validation
 'use strict';
 
 const crypto = globalThis.crypto;
+const ALLOWED_ALGORITHMS = ['HS256'];
 
 function base64UrlEncode(str) {
   const bytes = typeof str === 'string' ? new TextEncoder().encode(str) : new Uint8Array(str);
@@ -16,6 +18,7 @@ function base64UrlEncode(str) {
 }
 
 function base64UrlDecode(str) {
+  if (!str || typeof str !== 'string') throw new Error('Invalid base64url string');
   let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
   while (base64.length % 4) {
     base64 += '=';
@@ -28,9 +31,11 @@ function base64UrlDecode(str) {
   return new TextDecoder().decode(bytes);
 }
 
-async function signJwt(payload, secret, expiresInSeconds = 900) {
+async function signJwt(payload, secret, expiresInSeconds = 900, options = {}) {
   const now = Math.floor(Date.now() / 1000);
   const fullPayload = {
+    iss: options.issuer || 'https://studio.oneclicksolution.online',
+    aud: options.audience || 'oneclick-saas',
     ...payload,
     iat: now,
     nbf: now,
@@ -61,14 +66,24 @@ async function signJwt(payload, secret, expiresInSeconds = 900) {
   return `${dataToSign}.${encodedSignature}`;
 }
 
-async function verifyJwt(token, secret) {
+async function verifyJwt(token, secret, options = {}) {
   try {
+    if (!token || typeof token !== 'string' || !secret) return null;
+
     const parts = token.split('.');
-    if (parts.length !== 3) return null;
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
 
     const [encodedHeader, encodedPayload, encodedSignature] = parts;
+
+    // 1. Validate Header & Algorithm Allowlist BEFORE trusting anything
+    const header = JSON.parse(base64UrlDecode(encodedHeader));
+    if (!header || typeof header !== 'object') return null;
+    if (!ALLOWED_ALGORITHMS.includes(header.alg)) return null;
+    if (header.typ && header.typ !== 'JWT') return null;
+
     const dataToSign = `${encodedHeader}.${encodedPayload}`;
 
+    // 2. Cryptographic Signature Verification (Fixed HS256 / HMAC-SHA256)
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey(
       'raw',
@@ -78,7 +93,6 @@ async function verifyJwt(token, secret) {
       ['verify']
     );
 
-    // Decode signature from base64Url
     let base64Sig = encodedSignature.replace(/-/g, '+').replace(/_/g, '/');
     while (base64Sig.length % 4) {
       base64Sig += '=';
@@ -92,11 +106,35 @@ async function verifyJwt(token, secret) {
     const isValid = await crypto.subtle.verify('HMAC', key, signatureBytes, enc.encode(dataToSign));
     if (!isValid) return null;
 
+    // 3. Parse Payload & Validate Standard Claims
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
+    if (!payload || typeof payload !== 'object') return null;
+
     const now = Math.floor(Date.now() / 1000);
 
-    if (payload.exp && payload.exp < now) return null;
-    if (payload.nbf && payload.nbf > now) return null;
+    // Expiry is mandatory
+    if (typeof payload.exp !== 'number' || payload.exp <= now) return null;
+
+    // Not-before check
+    if (payload.nbf !== undefined) {
+      if (typeof payload.nbf !== 'number' || payload.nbf > now) return null;
+    }
+
+    // Issuer validation
+    const expectedIssuer = options.issuer || 'https://studio.oneclicksolution.online';
+    if (payload.iss !== expectedIssuer) return null;
+
+    // Audience validation
+    const expectedAudience = options.audience || 'oneclick-saas';
+    if (payload.aud !== expectedAudience) return null;
+
+    // Required Identity & Session Claims
+    const requiredClaims = options.requiredClaims || ['sub', 'sid'];
+    for (const claim of requiredClaims) {
+      if (!payload[claim] || typeof payload[claim] !== 'string' || payload[claim].trim() === '') {
+        return null;
+      }
+    }
 
     return payload;
   } catch (err) {
@@ -108,5 +146,6 @@ module.exports = {
   signJwt,
   verifyJwt,
   base64UrlEncode,
-  base64UrlDecode
+  base64UrlDecode,
+  ALLOWED_ALGORITHMS
 };

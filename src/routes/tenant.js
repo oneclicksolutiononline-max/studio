@@ -3,8 +3,8 @@
 'use strict';
 
 const { uuidv4, hashPassword } = require('../lib/crypto');
-const { query, queryOne, execute } = require('../lib/db');
-const { reserveEmployeeSeat, releaseEmployeeSeat, getQuotaStatus } = require('../lib/quota');
+const { query, queryOne, execute, batch } = require('../lib/db');
+const { executeWithEmployeeQuota, getQuotaStatus } = require('../lib/quota');
 const { logAudit } = require('../lib/audit');
 
 async function handleGetProfile(req, env, tenantContext) {
@@ -124,113 +124,108 @@ async function handleAddMember(req, env, tenantContext, user) {
   const tenantId = tenantContext.tenantId;
   const cleanEmail = email.trim().toLowerCase();
 
-  // 1. ATOMIC QUOTA RESERVATION STEP
-  // Checks and reserves seat in a single atomic SQL statement
-  const quotaReservation = await reserveEmployeeSeat(env.DB, tenantId);
-  if (!quotaReservation.ok) {
+  // 1. Resolve User & Check Existing Membership BEFORE reserving quota
+  let targetUser = await queryOne(
+    env.DB,
+    'SELECT id, email FROM platform_users WHERE email = ? AND deleted_at IS NULL',
+    [cleanEmail]
+  );
+
+  const dependentStatements = [];
+  let isNewUser = false;
+
+  if (!targetUser) {
+    isNewUser = true;
+    const newUserId = uuidv4();
+    const defaultPasswordHash = await hashPassword('Member@OneClick2026!');
+    targetUser = { id: newUserId, email: cleanEmail };
+
+    dependentStatements.push({
+      sql: `INSERT INTO platform_users (id, email, password_hash, full_name, is_platform_owner, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 0, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      params: [newUserId, cleanEmail, defaultPasswordHash, fullName]
+    });
+  }
+
+  const existingMembership = isNewUser
+    ? null
+    : await queryOne(
+        env.DB,
+        'SELECT id, deleted_at FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?',
+        [tenantId, targetUser.id]
+      );
+
+  if (existingMembership && existingMembership.deleted_at === null) {
     return new Response(JSON.stringify({
-      error: 'QUOTA_EXCEEDED',
-      message: quotaReservation.message,
-      purchased: quotaReservation.purchased,
-      used: quotaReservation.used
+      error: 'ALREADY_MEMBER',
+      message: 'User is already an active member of this company.'
     }), {
       status: 409,
       headers: { 'Content-Type': 'application/json' }
     });
   }
 
-  try {
-    // 2. Resolve or Create User
-    let targetUser = await queryOne(
-      env.DB,
-      'SELECT id, email FROM platform_users WHERE email = ? AND deleted_at IS NULL',
-      [cleanEmail]
-    );
+  const membershipId = existingMembership ? existingMembership.id : uuidv4();
 
-    if (!targetUser) {
-      const newUserId = uuidv4();
-      const defaultPasswordHash = await hashPassword('Member@OneClick2026!');
-      await execute(
-        env.DB,
-        `INSERT INTO platform_users (id, email, password_hash, full_name, is_platform_owner, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-        [newUserId, cleanEmail, defaultPasswordHash, fullName]
-      );
-      targetUser = { id: newUserId, email: cleanEmail };
-    }
-
-    // Check if membership already exists
-    const existingMembership = await queryOne(
-      env.DB,
-      'SELECT id, deleted_at FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?',
-      [tenantId, targetUser.id]
-    );
-
-    const membershipId = existingMembership ? existingMembership.id : uuidv4();
-
-    if (existingMembership) {
-      if (existingMembership.deleted_at === null) {
-        // Rollback reserved seat before returning conflict
-        await releaseEmployeeSeat(env.DB, tenantId);
-        return new Response(JSON.stringify({ error: 'ALREADY_MEMBER', message: 'User is already an active member of this company.' }), {
-          status: 409,
-          headers: { 'Content-Type': 'application/json' }
-        });
-      }
-
-      // Reactivate soft-deleted membership
-      await execute(
-        env.DB,
-        `UPDATE tenant_memberships
-         SET role = ?, title = ?, department = ?, status = 'active', deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`,
-        [role, title, department, membershipId]
-      );
-    } else {
-      // Insert new membership
-      await execute(
-        env.DB,
-        `INSERT INTO tenant_memberships (
-          id, tenant_id, user_id, role, is_primary_admin, permissions, status, title, department, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 0, '[]', 'active', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-        [membershipId, tenantId, targetUser.id, role, title, department]
-      );
-    }
-
-    // 3. Log Audit
-    await logAudit(env.DB, {
-      tenantId,
-      actorId: user.id,
-      actorEmail: user.email,
-      action: 'MEMBER_ADDED',
-      entityType: 'tenant_memberships',
-      entityId: membershipId,
-      newValues: { userId: targetUser.id, email: cleanEmail, role, title, department }
+  if (existingMembership) {
+    dependentStatements.push({
+      sql: `UPDATE tenant_memberships
+            SET role = ?, title = ?, department = ?, status = 'active', deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND tenant_id = ?`,
+      params: [role, title, department, membershipId, tenantId]
     });
+  } else {
+    dependentStatements.push({
+      sql: `INSERT INTO tenant_memberships (
+              id, tenant_id, user_id, role, is_primary_admin, permissions, status, title, department, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 0, '[]', 'active', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      params: [membershipId, tenantId, targetUser.id, role, title, department]
+    });
+  }
 
-    const updatedQuota = await getQuotaStatus(env.DB, tenantId);
+  // 2. ATOMIC TRANSACTION: Quota increment + User/Membership creation in a single D1 batch
+  const atomicResult = await executeWithEmployeeQuota(env.DB, tenantId, dependentStatements);
 
+  if (!atomicResult.ok) {
     return new Response(JSON.stringify({
-      ok: true,
-      message: 'Member added successfully. Quota incremented atomically.',
-      member: {
-        membershipId,
-        userId: targetUser.id,
-        email: cleanEmail,
-        fullName,
-        role
-      },
-      quota: updatedQuota
+      error: atomicResult.error,
+      message: atomicResult.message,
+      purchased: atomicResult.purchased,
+      used: atomicResult.used
     }), {
-      status: 201,
+      status: 409,
       headers: { 'Content-Type': 'application/json' }
     });
-
-  } catch (err) {
-    // COMPENSATING ROLLBACK: release seat if any unexpected error occurred
-    await releaseEmployeeSeat(env.DB, tenantId);
-    throw err;
   }
+
+  // 3. Log Audit
+  await logAudit(env.DB, {
+    tenantId,
+    actorId: user.id,
+    actorEmail: user.email,
+    action: 'MEMBER_ADDED',
+    entityType: 'tenant_memberships',
+    entityId: membershipId,
+    newValues: { userId: targetUser.id, email: cleanEmail, role, title, department }
+  });
+
+  const updatedQuota = await getQuotaStatus(env.DB, tenantId);
+
+  return new Response(JSON.stringify({
+    ok: true,
+    message: 'Member added successfully. Quota incremented atomically.',
+    member: {
+      membershipId,
+      userId: targetUser.id,
+      email: cleanEmail,
+      fullName,
+      role
+    },
+    quota: updatedQuota
+  }), {
+    status: 201,
+    headers: { 'Content-Type': 'application/json' }
+  });
 }
 
 // Removes a member and atomically releases quota
@@ -257,22 +252,21 @@ async function handleRemoveMember(req, env, tenantContext, user, membershipId) {
     });
   }
 
-  // Soft-delete membership
-  await execute(
-    env.DB,
-    'UPDATE tenant_memberships SET status = "suspended", deleted_at = CURRENT_TIMESTAMP WHERE id = ?',
-    [membershipId]
-  );
-
-  // Revoke active sessions for this user in this tenant
-  await execute(
-    env.DB,
-    'UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND tenant_id = ?',
-    [membership.user_id, tenantId]
-  );
-
-  // Atomically decrement quota
-  await releaseEmployeeSeat(env.DB, tenantId);
+  // Atomic Batch: Soft-delete membership + Revoke active sessions + Release employee seat
+  await batch(env.DB, [
+    {
+      sql: `UPDATE tenant_memberships SET status = 'suspended', deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?`,
+      params: [membershipId, tenantId]
+    },
+    {
+      sql: `UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND tenant_id = ?`,
+      params: [membership.user_id, tenantId]
+    },
+    {
+      sql: `UPDATE seat_limits SET used_employees = MAX(0, used_employees - 1), version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE tenant_id = ?`,
+      params: [tenantId]
+    }
+  ]);
 
   // Audit Log
   await logAudit(env.DB, {
