@@ -109,6 +109,26 @@ async function hashSha256(data) {
   return bufToHex(hashBuffer);
 }
 
+// Deterministic canonical JSON serializer (sorts object keys recursively)
+function canonicalizeValue(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map(canonicalizeValue);
+  }
+  const sorted = {};
+  for (const key of Object.keys(val).sort()) {
+    if (val[key] !== undefined) {
+      sorted[key] = canonicalizeValue(val[key]);
+    }
+  }
+  return sorted;
+}
+
+function canonicalJson(val) {
+  return JSON.stringify(canonicalizeValue(val));
+}
+
 // Generate UUIDv4
 function uuidv4() {
   return crypto.randomUUID();
@@ -119,6 +139,7 @@ module.exports = {
   verifyPassword,
   randomToken,
   hashSha256,
+  canonicalJson,
   uuidv4,
   timingSafeEqual
 };

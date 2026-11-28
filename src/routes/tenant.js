@@ -2,7 +2,7 @@
 // Every operation is strictly parameterized by req.tenantContext.tenantId
 'use strict';
 
-const { uuidv4, hashPassword } = require('../lib/crypto');
+const { uuidv4, hashPassword, randomToken } = require('../lib/crypto');
 const { query, queryOne, execute, batch } = require('../lib/db');
 const { executeWithEmployeeQuota, getQuotaStatus } = require('../lib/quota');
 const { logAudit } = require('../lib/audit');
@@ -137,13 +137,13 @@ async function handleAddMember(req, env, tenantContext, user) {
   if (!targetUser) {
     isNewUser = true;
     const newUserId = uuidv4();
-    const defaultPasswordHash = await hashPassword('Member@OneClick2026!');
+    const unguessableHash = await hashPassword(randomToken(32));
     targetUser = { id: newUserId, email: cleanEmail };
 
     dependentStatements.push({
       sql: `INSERT INTO platform_users (id, email, password_hash, full_name, is_platform_owner, status, created_at, updated_at)
             VALUES (?, ?, ?, ?, 0, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-      params: [newUserId, cleanEmail, defaultPasswordHash, fullName]
+      params: [newUserId, cleanEmail, unguessableHash, fullName]
     });
   }
 

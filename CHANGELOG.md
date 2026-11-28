@@ -4,6 +4,18 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 2.2 Security & Billing Remediation] — 2026-11-28
+
+### Security & Fixes
+- **R2-01 (Legacy Bypass & Credential Removal)**: Removed `handleLegacyFixtureTenantCreate` and `hashPassword` import from `src/routes/owner.js` (legacy/flat payloads now fail with `400 INVALID_ONBOARDING_PAYLOAD`, zero auto-created `company_admin` accounts). Removed hardcoded credentials from `src/routes/tenant.js` and `scripts/seed_dev.js`; updated `test/run_all_tests.js` to structured Phase 2 payloads.
+- **R2-02 (Idempotency Key Validation)**: Enforced pre-DB string & regex validation (`^[A-Za-z0-9_-]{1,128}$`) on `x-idempotency-key` and `body.idempotencyKey`, rejecting malformed/non-string values with `400 INVALID_IDEMPOTENCY_KEY`.
+- **R2-03 (Billing Cycle Synchronization)**: Validated consistency between `commercial.billingCycle` and `subscription.billingCycle` in `src/lib/validation.js` and synchronized updates atomically across both tables on partial `PUT`.
+- **R2-04 (Canonical Payload Hashing)**: Added `canonicalJson()` in `src/lib/crypto.js` and deterministic sorting of `products`, `modules`, and `documents.categories` prior to SHA-256 `request_hash` generation.
+- **R2-05 (Explicit Custom Cycle Billing)**: Added validated integer `customCycleDays` (`1..1095`), 30-day standard month integer proration, `computeRenewalDate()`, `monthlyEquivalentMinor` in `src/lib/pricing.js`, safe validation fallback (`safeMajor`) in `src/lib/validation.js`, and UI controls/display in `public/app.js`.
+- **Tests**: Added 23 tests in `test/phase2_2_remediation.test.js`; updated `package.json` `"test"` script (78/78 passing) + live `wrangler dev` & D1 verified.
+
+---
+
 ## [Phase 2.1 Security & Data Integrity Remediation] — 2026-11-28
 
 ### Fixed & Hardened

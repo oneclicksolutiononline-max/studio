@@ -93,8 +93,9 @@ async function runTests() {
   console.log('\n🚀 Starting OneClick SaaS Platform — Phase 1.1 Security & Concurrency Test Suite\n');
 
   const db = new D1Mock();
-  const migrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0001_phase1_foundation.sql'), 'utf8');
-  db.exec(migrationSql);
+  db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0001_phase1_foundation.sql'), 'utf8'));
+  db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0002_phase2_company_onboarding.sql'), 'utf8'));
+  db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0003_phase2_constraints.sql'), 'utf8'));
 
   const env = {
     DB: db,
@@ -295,20 +296,33 @@ async function runTests() {
   const tAlphaRes = await handleCreateTenant(new Request('http://localhost/api/v1/owner/tenants', {
     method: 'POST',
     body: JSON.stringify({
-      companyName: 'Alpha Constructions', companyCode: 'ALPHA',
-      contactPerson: 'Alpha Admin', contactEmail: 'admin@alpha.com',
-      purchasedEmployees: 2, purchasedUsers: 5, adminPassword: 'AlphaAdmin@2026!'
+      company: {
+        companyName: 'Alpha Constructions', companyCode: 'ALPHA',
+        contactPerson: 'Alpha Admin', primaryEmail: 'admin@alpha.com', primaryMobile: '9876543210',
+        city: 'Pune', state: 'Maharashtra', pincode: '411001', country: 'India'
+      },
+      limits: { purchasedEmployees: 2, purchasedUsers: 5 },
+      adminContact: { fullName: 'Alpha Admin', email: 'admin@alpha.com', mobile: '9876543210' }
     }),
     headers: { 'Content-Type': 'application/json' }
   }), env, ownerAuth.user);
   tenantAlphaId = (await tAlphaRes.json()).tenant.id;
 
+  // Test fixture: seed authenticated Alpha Admin user & membership directly in SQLite (Phase 2 onboarding never auto-creates active admin passwords)
+  const alphaAdminPassHash = await hashPassword('AlphaAdmin@2026!');
+  db.sqlite.prepare("INSERT INTO platform_users (id, email, password_hash, full_name, is_platform_owner, status) VALUES ('usr_alpha_admin', 'admin@alpha.com', ?, 'Alpha Admin', 0, 'active')").run(alphaAdminPassHash);
+  db.sqlite.prepare("INSERT INTO tenant_memberships (id, tenant_id, user_id, role, is_primary_admin, permissions, status) VALUES ('mem_alpha_admin', ?, 'usr_alpha_admin', 'company_admin', 1, '[\"*\"]', 'active')").run(tenantAlphaId);
+
   const tBetaRes = await handleCreateTenant(new Request('http://localhost/api/v1/owner/tenants', {
     method: 'POST',
     body: JSON.stringify({
-      companyName: 'Beta Infra', companyCode: 'BETA',
-      contactPerson: 'Beta Admin', contactEmail: 'admin@beta.com',
-      purchasedEmployees: 50, purchasedUsers: 10, adminPassword: 'BetaAdmin@2026!'
+      company: {
+        companyName: 'Beta Infra', companyCode: 'BETA',
+        contactPerson: 'Beta Admin', primaryEmail: 'admin@beta.com', primaryMobile: '9876543211',
+        city: 'Mumbai', state: 'Maharashtra', pincode: '400001', country: 'India'
+      },
+      limits: { purchasedEmployees: 50, purchasedUsers: 10 },
+      adminContact: { fullName: 'Beta Admin', email: 'admin@beta.com', mobile: '9876543211' }
     }),
     headers: { 'Content-Type': 'application/json' }
   }), env, ownerAuth.user);
@@ -402,9 +416,12 @@ async function runTests() {
   });
 
   await test('Employee role blocked from Company Admin operations (RBAC)', async () => {
+    const testEmpPassHash = await hashPassword('TestEmpPass#99');
+    db.sqlite.prepare("UPDATE platform_users SET password_hash = ? WHERE email = 'emp1@alpha.com'").run(testEmpPassHash);
+
     const empLogin = await handleLogin(new Request('http://localhost/api/v1/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email: 'emp1@alpha.com', password: 'Member@OneClick2026!' }),
+      body: JSON.stringify({ email: 'emp1@alpha.com', password: 'TestEmpPass#99' }),
       headers: { 'Content-Type': 'application/json' }
     }), env);
     const empToken = (await empLogin.json()).token;

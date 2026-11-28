@@ -1,8 +1,8 @@
 // Platform Owner Routes (/api/v1/owner/*)
-// Strictly guarded by requirePlatformOwner (Phase 2.1 Hardened)
+// Strictly guarded by requirePlatformOwner (Phase 2.2 Hardened)
 'use strict';
 
-const { uuidv4, hashPassword, hashSha256 } = require('../lib/crypto');
+const { uuidv4, hashSha256, canonicalJson } = require('../lib/crypto');
 const { query, queryOne, execute, batch } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
 const { validateOnboardingPayload } = require('../lib/validation');
@@ -96,7 +96,7 @@ const TENANT_STATUS_MAP = {
   expired: 'cancelled'
 };
 
-// Phase 2 Full Atomic Company Onboarding + Legacy Phase 1 Fixture Compatibility
+// Phase 2 Full Atomic Company Onboarding (Strict Phase 2 Contract Only — No Legacy Flat-Payload Path)
 async function handleCreateTenant(req, env, user) {
   let body;
   try {
@@ -105,15 +105,41 @@ async function handleCreateTenant(req, env, user) {
     return jsonRes({ error: 'INVALID_JSON', message: 'Malformed JSON payload.' }, 400);
   }
 
-  // Legacy flat fixture mode used ONLY by Phase 1 isolation test scaffolding (non-wizard)
-  if (!body.company && body.companyName) {
-    return await handleLegacyFixtureTenantCreate(req, env, user, body);
+  // R2-01: Strictly enforce structured Phase 2 onboarding payload; reject legacy flat payloads safely
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !body.company || typeof body.company !== 'object' || Array.isArray(body.company)) {
+    return jsonRes({
+      error: 'INVALID_ONBOARDING_PAYLOAD',
+      message: 'A structured company onboarding payload is required.'
+    }, 400);
+  }
+
+  // R2-02: Strict Idempotency Key Type & Format Validation before any DB call
+  const headerKey = req.headers.get('x-idempotency-key');
+  const hasHeaderKey = headerKey !== null;
+  const hasBodyKey = Object.prototype.hasOwnProperty.call(body, 'idempotencyKey');
+  let idempotencyKey = null;
+
+  if (hasHeaderKey || hasBodyKey) {
+    const rawKey = hasHeaderKey ? headerKey : body.idempotencyKey;
+    if (typeof rawKey !== 'string') {
+      return jsonRes({
+        error: 'INVALID_IDEMPOTENCY_KEY',
+        message: 'Idempotency key must be a non-empty string (1–128 alphanumeric, hyphen, or underscore characters).'
+      }, 400);
+    }
+    const trimmedKey = rawKey.trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(trimmedKey)) {
+      return jsonRes({
+        error: 'INVALID_IDEMPOTENCY_KEY',
+        message: 'Idempotency key must be 1–128 alphanumeric, hyphen, or underscore characters.'
+      }, 400);
+    }
+    idempotencyKey = trimmedKey;
   }
 
   const isDraft = body.onboardingState === 'draft';
-  const idempotencyKey = req.headers.get('x-idempotency-key') || body.idempotencyKey || null;
 
-  // 1. Server-Side Validation & Normalization FIRST (so we hash normalized payload)
+  // 1. Server-Side Validation & Normalization FIRST
   const { valid, errors, normalized } = validateOnboardingPayload(body, { isDraft });
   if (!valid) {
     return jsonRes({
@@ -123,8 +149,8 @@ async function handleCreateTenant(req, env, user) {
     }, 400);
   }
 
-  // 2. Server-Side Authoritative Idempotency Request Hash
-  const requestHash = idempotencyKey ? await hashSha256(JSON.stringify({ isDraft, normalized })) : null;
+  // 2. Server-Side Authoritative Canonical Idempotency Request Hash (R2-04)
+  const requestHash = idempotencyKey ? await hashSha256(canonicalJson({ isDraft, normalized })) : null;
 
   if (idempotencyKey) {
     const existingOnboard = await queryOne(
@@ -623,75 +649,6 @@ async function handleUpdateTenant(req, env, user, tenantId) {
     tenantId,
     estimatedBilling: billingCalc
   }, 200);
-}
-
-// Legacy flat fixture mode kept ONLY for Phase 1 automated test suite compatibility
-async function handleLegacyFixtureTenantCreate(req, env, user, body) {
-  const {
-    companyName, legalName = null, companyCode, contactPerson, contactEmail,
-    contactPhone = '', gstNumber = null, panNumber = null,
-    purchasedEmployees = 50, purchasedUsers = 10, adminPassword = null
-  } = body;
-
-  if (!companyName || !companyCode || !contactPerson || !contactEmail) {
-    return jsonRes({ error: 'MISSING_FIELDS', message: 'companyName, companyCode, contactPerson, and contactEmail are required.' }, 400);
-  }
-
-  const cleanCode = companyCode.trim().toUpperCase();
-  const cleanEmail = contactEmail.trim().toLowerCase();
-
-  const existingCode = await queryOne(env.DB, 'SELECT id FROM tenants WHERE company_code = ? AND deleted_at IS NULL', [cleanCode]);
-  if (existingCode) {
-    return jsonRes({ error: 'CODE_EXISTS', message: `Company code '${cleanCode}' is already taken.` }, 409);
-  }
-
-  const tenantId = uuidv4();
-  await execute(
-    env.DB,
-    `INSERT INTO tenants (id, company_name, legal_name, company_code, gst_number, pan_number, contact_person, contact_email, contact_phone, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-    [tenantId, companyName, legalName, cleanCode, gstNumber, panNumber, contactPerson, cleanEmail, contactPhone]
-  );
-
-  await execute(env.DB, `INSERT INTO tenant_settings (tenant_id, timezone, currency, updated_at) VALUES (?, 'Asia/Kolkata', 'INR', CURRENT_TIMESTAMP)`, [tenantId]);
-  await execute(
-    env.DB,
-    `INSERT INTO seat_limits (tenant_id, purchased_employees, used_employees, purchased_users, used_users, exclude_admin_from_billable, version, updated_at)
-     VALUES (?, ?, 0, ?, 1, 1, 1, CURRENT_TIMESTAMP)`,
-    [tenantId, Number(purchasedEmployees) || 50, Number(purchasedUsers) || 10]
-  );
-
-  let adminUser = await queryOne(env.DB, 'SELECT id, email FROM platform_users WHERE email = ? AND deleted_at IS NULL', [cleanEmail]);
-  if (!adminUser) {
-    const adminId = uuidv4();
-    const passwordHash = await hashPassword(adminPassword || 'Admin@OneClick2026!');
-    await execute(
-      env.DB,
-      `INSERT INTO platform_users (id, email, password_hash, full_name, is_platform_owner, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 0, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-      [adminId, cleanEmail, passwordHash, contactPerson]
-    );
-    adminUser = { id: adminId, email: cleanEmail };
-  }
-
-  await execute(
-    env.DB,
-    `INSERT INTO tenant_memberships (id, tenant_id, user_id, role, is_primary_admin, permissions, status, created_at, updated_at)
-     VALUES (?, ?, ?, 'company_admin', 1, '["*"]', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-    [uuidv4(), tenantId, adminUser.id]
-  );
-
-  await logAudit(env.DB, {
-    tenantId, actorId: user.id, actorEmail: user.email, action: 'TENANT_CREATED', entityType: 'tenants', entityId: tenantId,
-    newValues: { companyName, companyCode: cleanCode, purchasedEmployees, purchasedUsers, adminEmail: cleanEmail },
-    ipAddress: req.headers.get('cf-connecting-ip') || '127.0.0.1'
-  });
-
-  return jsonRes({
-    ok: true,
-    message: 'Tenant created successfully.',
-    tenant: { id: tenantId, companyName, companyCode: cleanCode, contactEmail: cleanEmail, purchasedEmployees: Number(purchasedEmployees) || 50, purchasedUsers: Number(purchasedUsers) || 10, adminUserId: adminUser.id }
-  }, 201);
 }
 
 async function handleUpdateTenantStatus(req, env, user, tenantId) {

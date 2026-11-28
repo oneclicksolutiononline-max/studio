@@ -8,7 +8,8 @@
 | **Phase 1** | **Foundation: Cloudflare Stack, D1 Migrations, Auth & RBAC** | **COMPLETED** ✅ | `migrations/0001_phase1_foundation.sql`, `src/index.js`, `test/run_all_tests.js` |
 | **Phase 1.1** | **Security Remediation & Runtime/D1 Verification** | **COMPLETED** ✅ | `SEC-01`..`SEC-04` fixed (`src/lib/cors.js`, `src/lib/jwt.js`, `src/lib/quota.js`), 22/22 Tests + Live `wrangler dev` + Local D1 Verified |
 | **Phase 2** | **Company Onboarding & Multi-Step Wizard** | **COMPLETED** ✅ | `0002_phase2_company_onboarding.sql`, Integer Minor-Unit Pricing (`src/lib/pricing.js`), 8-Step Studio UI |
-| **Phase 2.1** | **Phase 2 Security & Data Integrity Remediation** | **COMPLETED (READY FOR AUDIT)** ✅ | `0003_phase2_constraints.sql`, P2-01..P2-10 fixed, 55/55 Tests + Live `wrangler dev` + Local D1 Verified |
+| **Phase 2.1** | **Phase 2 Security & Data Integrity Remediation** | **COMPLETED** ✅ | `0003_phase2_constraints.sql`, P2-01..P2-10 fixed, 55/55 Tests + Live `wrangler dev` + Local D1 Verified |
+| **Phase 2.2** | **Security & Billing Hardening Remediation** | **COMPLETED (READY FOR AUDIT)** ✅ | `R2-01`..`R2-05` fixed (`canonicalJson`, cycle sync, 45d/custom proration, legacy bypass & hardcoded passwords removed), 78/78 Tests + Live `wrangler dev` + Local D1 Verified |
 | **Phase 3** | **Company Admin Workspace & Unified Memberships** | Pending ⏳ | Company Admin dashboard, tenant user management, departments |
 | **Phase 4** | **Commercial Engine: Pricing, Invoicing, GST & Renewals** | Pending ⏳ | Immutable invoice snapshots, credit notes, payment idempotency, webhook logs |
 | **Phase 5** | **Seat Limit Enforcement & Additional Seat Request Workflow** | Pending ⏳ | Atomic conditional reservation, race condition prevention, approval flow |

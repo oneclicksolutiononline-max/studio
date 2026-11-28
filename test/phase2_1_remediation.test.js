@@ -149,6 +149,7 @@ async function run() {
   // 8-11: Subscription/Currency Updates, Round-Trip & Omitted Field Preservation
   await test('8. Subscription updates persisted via PUT', async () => {
     const upd = makePayload({
+      commercial: { billingCycle: 'yearly' },
       subscription: { subscriptionName: 'Enterprise Updated', status: 'trial', gracePeriodDays: 14, billingCycle: 'yearly' }
     });
     const res = await handleUpdateTenant(new Request('http://localhost', { method: 'PUT', body: JSON.stringify(upd) }), env, owner, rem1Id);

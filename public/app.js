@@ -116,18 +116,26 @@ function defaultWizardData() {
   };
 }
 
-const CYCLE_MULTIPLIERS = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12, custom: 1 };
+const CYCLE_MULTIPLIERS = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12 };
+const CYCLE_DEFAULT_DAYS = { monthly: 30, quarterly: 90, half_yearly: 180, yearly: 365 };
 
 // Integer Minor-Unit Client Preview (matches backend src/lib/pricing.js)
 function computePreviewBilling(c) {
-  const toMinor = v => Math.round((Number(v) || 0) * 100);
-  const mult = CYCLE_MULTIPLIERS[c.billingCycle || 'monthly'] || 1;
+  const toMinor = v => Math.round(Math.max(0, Number(v) || 0) * 100);
+  const cycle = c.billingCycle || 'monthly';
+  const customDays = Math.max(1, Math.min(1095, parseInt(c.customCycleDays || 30, 10) || 30));
+  const days = cycle === 'custom' ? customDays : (CYCLE_DEFAULT_DAYS[cycle] || 30);
+
+  const scale = monthlyMinor => cycle === 'custom'
+    ? Math.round((monthlyMinor * days) / 30)
+    : monthlyMinor * (CYCLE_MULTIPLIERS[cycle] || 1);
+
   const empRate = toMinor(c.perEmployeeRate);
   const usrRate = toMinor(c.perUserRate);
-  const baseFee = toMinor(c.monthlyBaseFee) * mult;
+  const baseFee = scale(toMinor(c.monthlyBaseFee));
   const addFee = toMinor(c.additionalCharges);
-  const empCharges = (c.employeeBillingMethod === 'fixed_included' ? 0 : (Number(c.billableEmployees) || 0) * empRate) * mult;
-  const usrCharges = ((Number(c.billableUsers) || 0) * usrRate) * mult;
+  const empCharges = scale(c.employeeBillingMethod === 'fixed_included' ? 0 : (Math.max(0, Number(c.billableEmployees) || 0)) * empRate);
+  const usrCharges = scale((Math.max(0, Number(c.billableUsers) || 0)) * usrRate);
   const sub = empCharges + usrCharges + baseFee + addFee;
 
   let disc = 0;
@@ -137,7 +145,12 @@ function computePreviewBilling(c) {
   const taxable = Math.max(0, sub - disc);
   const gstBps = Math.min(10000, toMinor(c.gstRatePercent));
   const gst = (c.gstEnabled && c.taxType !== 'EXEMPT') ? Math.round((taxable * gstBps) / 10000) : 0;
-  return { empCharges, usrCharges, baseFee, addFee, disc, taxable, gst, total: taxable + gst, mult };
+  const total = taxable + gst;
+  const monthlyEquivalent = cycle === 'custom'
+    ? Math.round((total * 30) / days)
+    : Math.round(total / (CYCLE_MULTIPLIERS[cycle] || 1));
+
+  return { empCharges, usrCharges, baseFee, addFee, disc, taxable, gst, total, monthlyEquivalent, days, cycle };
 }
 
 async function init() {
@@ -327,36 +340,42 @@ function renderWizard() {
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Currency</label><select id="w_cm_cur">${state.config.currencies.map(x => `<option value="${x.code}" ${cm.currency===x.code?'selected':''}>${x.code} (${x.symbol})</option>`).join('')}</select></div>
           <div class="form-group"><label class="form-label">Billing Cycle</label><select id="w_cm_cycle">${state.config.billingCycles.map(x => `<option value="${x.key}" ${cm.billingCycle===x.key?'selected':''}>${x.label}</option>`).join('')}</select></div>
+          <div id="w_cm_cdays_wrap" class="form-group ${cm.billingCycle==='custom'?'':'hidden'}"><label class="form-label">Custom Cycle Duration (Days) <span class="req">*</span></label><input id="w_cm_cdays" type="number" min="1" max="1095" value="${cm.customCycleDays || 45}">${errHtml('customCycleDays')}</div>
           <div class="form-group"><label class="form-label">Billable Employees</label><input id="w_cm_bemp" type="number" min="0" value="${cm.billableEmployees}"></div>
-          <div class="form-group"><label class="form-label">Per Employee Rate</label><input id="w_cm_erate" type="number" min="0" step="0.01" value="${cm.perEmployeeRate}"></div>
+          <div class="form-group"><label class="form-label">Monthly Per Employee Rate</label><input id="w_cm_erate" type="number" min="0" step="0.01" value="${cm.perEmployeeRate}"></div>
           <div class="form-group"><label class="form-label">Billable Login Users</label><input id="w_cm_busr" type="number" min="0" value="${cm.billableUsers}"></div>
-          <div class="form-group"><label class="form-label">Per User Rate</label><input id="w_cm_urate" type="number" min="0" step="0.01" value="${cm.perUserRate}"></div>
-          <div class="form-group"><label class="form-label">Monthly Base Fee</label><input id="w_cm_base" type="number" min="0" step="0.01" value="${cm.monthlyBaseFee}"></div>
-          <div class="form-group"><label class="form-label">Additional Charges</label><input id="w_cm_add" type="number" min="0" step="0.01" value="${cm.additionalCharges}"></div>
-          <div class="form-group"><label class="form-label">Discount Type</label><select id="w_cm_dtype"><option value="none" ${cm.discountType==='none'?'selected':''}>None</option><option value="fixed" ${cm.discountType==='fixed'?'selected':''}>Fixed Amount</option><option value="percentage" ${cm.discountType==='percentage'?'selected':''}>Percentage (%)</option></select></div>
+          <div class="form-group"><label class="form-label">Monthly Per User Rate</label><input id="w_cm_urate" type="number" min="0" step="0.01" value="${cm.perUserRate}"></div>
+          <div class="form-group"><label class="form-label">Monthly Base Fee (30d unit)</label><input id="w_cm_base" type="number" min="0" step="0.01" value="${cm.monthlyBaseFee}"></div>
+          <div class="form-group"><label class="form-label">Additional Cycle Charges</label><input id="w_cm_add" type="number" min="0" step="0.01" value="${cm.additionalCharges}"></div>
+          <div class="form-group"><label class="form-label">Discount Type</label><select id="w_cm_dtype"><option value="none" ${cm.discountType==='none'?'selected':''}>None</option><option value="fixed" ${cm.discountType==='fixed'?'selected':''}>Fixed Cycle Amount</option><option value="percentage" ${cm.discountType==='percentage'?'selected':''}>Percentage (%)</option></select></div>
           <div class="form-group"><label class="form-label">Discount Value</label><input id="w_cm_dval" type="number" min="0" step="0.01" value="${cm.discountValue}"></div>
           <div class="form-group"><label class="form-label">Tax Type</label><select id="w_cm_ttype"><option value="CGST_SGST" ${cm.taxType==='CGST_SGST'?'selected':''}>CGST + SGST</option><option value="IGST" ${cm.taxType==='IGST'?'selected':''}>IGST</option><option value="EXEMPT" ${cm.taxType==='EXEMPT'?'selected':''}>Tax Exempt</option></select></div>
           <div class="form-group"><label class="form-label">GST Rate (%)</label><input id="w_cm_gst" type="number" min="0" max="100" step="0.01" value="${cm.gstRatePercent}"></div>
         </div>
       </div>
       <div class="billing-box">
-        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.75rem;">Estimated Recurring Amount</h3>
-        <div class="notice notice-info" style="font-size:0.78rem;">Phase 2 stores tenant-specific commercial pricing only. No invoice or payment is generated yet.</div>
-        <div class="billing-row"><span>Employee Charges</span><strong id="pv_emp">${formatMoney(calc.empCharges, cm.currency)}</strong></div>
-        <div class="billing-row"><span>Login User Charges</span><strong id="pv_usr">${formatMoney(calc.usrCharges, cm.currency)}</strong></div>
-        <div class="billing-row"><span>Monthly Base Fee</span><strong id="pv_base">${formatMoney(calc.baseFee, cm.currency)}</strong></div>
+        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem;">Estimated Cycle Breakdown</h3>
+        <div class="notice notice-info" style="font-size:0.78rem;">Unit rates are 30-day monthly rates scaled by billing cycle (<strong id="pv_cycle_label">${esc(calc.cycle.toUpperCase())} / ${calc.days} days</strong>). No invoice or payment is generated in Phase 2.</div>
+        <div class="billing-row"><span>Cycle Employee Charges</span><strong id="pv_emp">${formatMoney(calc.empCharges, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Cycle User Charges</span><strong id="pv_usr">${formatMoney(calc.usrCharges, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Cycle Base Fee</span><strong id="pv_base">${formatMoney(calc.baseFee, cm.currency)}</strong></div>
         <div class="billing-row"><span>Additional Charges</span><strong id="pv_add">${formatMoney(calc.addFee, cm.currency)}</strong></div>
         <div class="billing-row"><span>Discount</span><strong id="pv_disc">- ${formatMoney(calc.disc, cm.currency)}</strong></div>
         <div class="billing-row"><span>Taxable Amount</span><strong id="pv_taxable">${formatMoney(calc.taxable, cm.currency)}</strong></div>
         <div class="billing-row"><span>GST</span><strong id="pv_gst">${formatMoney(calc.gst, cm.currency)}</strong></div>
-        <div class="billing-row billing-total"><span>Estimated Recurring Total</span><span id="pv_total">${formatMoney(calc.total, cm.currency)}</span></div>
+        <div class="billing-row billing-total"><span>Estimated Cycle Total (<span id="pv_days_lbl">${calc.days}d</span>)</span><span id="pv_total">${formatMoney(calc.total, cm.currency)}</span></div>
+        <div class="billing-row" style="font-size:0.82rem;color:var(--text-muted);margin-top:0.25rem;"><span>Monthly Equivalent (Normalized 30d)</span><strong id="pv_monthly_eq">${formatMoney(calc.monthlyEquivalent, cm.currency)} / mo</strong></div>
       </div>
     </div>`;
-    ['w_cm_cur','w_cm_cycle','w_cm_bemp','w_cm_erate','w_cm_busr','w_cm_urate','w_cm_base','w_cm_add','w_cm_dtype','w_cm_dval','w_cm_ttype','w_cm_gst'].forEach(id => {
+    ['w_cm_cur','w_cm_cycle','w_cm_cdays','w_cm_bemp','w_cm_erate','w_cm_busr','w_cm_urate','w_cm_base','w_cm_add','w_cm_dtype','w_cm_dval','w_cm_ttype','w_cm_gst'].forEach(id => {
+      if (!$(id)) return;
       $(id).oninput = () => {
         syncWizardDomToState();
+        $('w_cm_cdays_wrap').classList.toggle('hidden', state.wiz.commercial.billingCycle !== 'custom');
         const c2 = computePreviewBilling(state.wiz.commercial);
         const cur = state.wiz.commercial.currency;
+        $('pv_cycle_label').textContent = `${c2.cycle.toUpperCase()} / ${c2.days} days`;
+        $('pv_days_lbl').textContent = `${c2.days}d`;
         $('pv_emp').textContent = formatMoney(c2.empCharges, cur);
         $('pv_usr').textContent = formatMoney(c2.usrCharges, cur);
         $('pv_base').textContent = formatMoney(c2.baseFee, cur);
@@ -365,6 +384,7 @@ function renderWizard() {
         $('pv_taxable').textContent = formatMoney(c2.taxable, cur);
         $('pv_gst').textContent = formatMoney(c2.gst, cur);
         $('pv_total').textContent = formatMoney(c2.total, cur);
+        $('pv_monthly_eq').textContent = `${formatMoney(c2.monthlyEquivalent, cur)} / mo`;
       };
     });
   } else if (state.wizStep === 3) {
@@ -451,10 +471,11 @@ function renderWizard() {
       </div>
       <div class="billing-box">
         <h3 style="font-size:0.95rem;font-weight:700;margin-bottom:0.5rem;">3. Estimated Commercials</h3>
-        <div class="billing-row"><span>Billing Cycle</span><strong>${esc(w.commercial.billingCycle)}</strong></div>
+        <div class="billing-row"><span>Billing Cycle</span><strong>${esc(w.commercial.billingCycle.toUpperCase())} (${calc.days} days)</strong></div>
         <div class="billing-row"><span>Taxable Subtotal</span><strong>${formatMoney(calc.taxable, w.commercial.currency)}</strong></div>
         <div class="billing-row"><span>GST (${w.commercial.gstRatePercent}%)</span><strong>${formatMoney(calc.gst, w.commercial.currency)}</strong></div>
-        <div class="billing-row billing-total"><span>Estimated Recurring Total</span><span>${formatMoney(calc.total, w.commercial.currency)}</span></div>
+        <div class="billing-row billing-total"><span>Estimated Cycle Total (${calc.days}d)</span><span>${formatMoney(calc.total, w.commercial.currency)}</span></div>
+        <div class="billing-row" style="font-size:0.82rem;color:var(--text-muted);margin-top:0.25rem;"><span>Monthly Equivalent (30d)</span><strong>${formatMoney(calc.monthlyEquivalent, w.commercial.currency)} / mo</strong></div>
       </div>
     </div>`;
   }
@@ -487,6 +508,13 @@ function syncWizardDomToState() {
   } else if (state.wizStep === 2 && $('w_cm_cur')) {
     w.commercial.currency = $('w_cm_cur').value;
     w.commercial.billingCycle = $('w_cm_cycle').value;
+    w.commercial.customCycleDays = $('w_cm_cdays') && w.commercial.billingCycle === 'custom' ? Number($('w_cm_cdays').value) : null;
+    w.subscription.billingCycle = w.commercial.billingCycle;
+    const calcDates = computePreviewBilling(w.commercial);
+    const startMs = Date.parse(w.commercial.subscriptionStartDate) || Date.now();
+    const autoRen = new Date(startMs + calcDates.days * 86400000).toISOString().slice(0, 10);
+    w.commercial.renewalDate = autoRen;
+    w.subscription.renewalDate = autoRen;
     w.commercial.billableEmployees = Number($('w_cm_bemp').value);
     w.commercial.perEmployeeRate = Number($('w_cm_erate').value);
     w.commercial.billableUsers = Number($('w_cm_busr').value);
@@ -520,7 +548,10 @@ function syncWizardDomToState() {
     w.subscription.subscriptionType = $('w_s_type').value;
     w.subscription.startDate = $('w_s_start').value;
     w.subscription.renewalDate = $('w_s_ren').value;
+    w.commercial.subscriptionStartDate = w.subscription.startDate;
+    w.commercial.renewalDate = w.subscription.renewalDate;
     w.subscription.gracePeriodDays = Number($('w_s_grace').value);
+    w.commercial.gracePeriodDays = w.subscription.gracePeriodDays;
     w.subscription.status = $('w_s_status').value;
   } else if (state.wizStep === 6 && $('w_a_name')) {
     w.adminContact.fullName = $('w_a_name').value;

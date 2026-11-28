@@ -1,20 +1,30 @@
-// Integer Minor-Unit Billing Calculation Engine (Phase 2.1 Hardened)
+// Integer Minor-Unit Billing Calculation Engine (Phase 2.2 Hardened)
 // - Zero floating-point arithmetic: all money is computed in integer minor units (e.g., paise)
 // - Percentages are computed in integer basis points (1% = 100 bps, 18% = 1800 bps)
-// - Rounding: Half-up (Math.round) for percentage discounts and GST; remainder-preserving 50/50 split for CGST/SGST
-// - Strict negative rejection and Number.isSafeInteger overflow protection
+// - Rounding: Half-up (Math.round) for percentage discounts, GST, and 30-day custom proration;
+//   remainder-preserving 50/50 split for CGST/SGST
+// - Billing Cycles:
+//     monthly (1x / 30d), quarterly (3x / 90d), half_yearly (6x / 180d), yearly (12x / 365d),
+//     custom (prorated from 30-day monthly rates: Math.round((monthlyMinor * customCycleDays) / 30))
 'use strict';
 
-// Max safe minor unit input before tax/quantity multiplication (~₹100 Billion)
 const MAX_SAFE_MINOR_INPUT = 10_000_000_000_00;
+const MIN_CUSTOM_CYCLE_DAYS = 1;
+const MAX_CUSTOM_CYCLE_DAYS = 1095; // 3 years max custom cycle
 
-// Explicit Billing Cycle Multipliers applied to monthly recurring rates
 const CYCLE_MULTIPLIERS = Object.freeze({
   monthly: 1,
   quarterly: 3,
   half_yearly: 6,
   yearly: 12,
-  custom: 1 // Custom cycles treat entered rates as per-custom-cycle charges
+  custom: null // Prorated by customCycleDays / 30
+});
+
+const CYCLE_DEFAULT_DAYS = Object.freeze({
+  monthly: 30,
+  quarterly: 90,
+  half_yearly: 180,
+  yearly: 365
 });
 
 function assertSafeInteger(val, label) {
@@ -23,7 +33,6 @@ function assertSafeInteger(val, label) {
   }
 }
 
-// Safely parses numeric string/number into non-negative integer minor units
 function toMinorUnits(val, { allowNegative = false } = {}) {
   if (val === null || val === undefined || val === '') return 0;
   const str = String(val).trim();
@@ -50,7 +59,6 @@ function toMinorUnits(val, { allowNegative = false } = {}) {
   return negative ? -result : result;
 }
 
-// Safely parses percentage into basis points (0..10000 bps = 0%..100%)
 function toBasisPoints(percent) {
   const bps = toMinorUnits(percent, { allowNegative: false });
   if (bps < 0 || bps > 10000) {
@@ -66,6 +74,30 @@ function formatMinorToMajor(minorUnits) {
   const whole = Math.floor(abs / 100);
   const frac = String(abs % 100).padStart(2, '0');
   return `${negative ? '-' : ''}${whole}.${frac}`;
+}
+
+function computeRenewalDate(startDateStr, billingCycle, customCycleDays = null) {
+  const startMs = Date.parse(startDateStr);
+  const baseMs = Number.isNaN(startMs) ? Date.now() : startMs;
+  const days = billingCycle === 'custom'
+    ? Number(customCycleDays)
+    : (CYCLE_DEFAULT_DAYS[billingCycle] || 30);
+  if (!Number.isInteger(days) || days < MIN_CUSTOM_CYCLE_DAYS || days > MAX_CUSTOM_CYCLE_DAYS) {
+    throw new Error(`Invalid cycle duration days for renewal calculation: '${days}'`);
+  }
+  return new Date(baseMs + days * 86400000).toISOString().slice(0, 10);
+}
+
+function prorateCycleCharge(monthlyMinor, billingCycle, customCycleDays) {
+  if (billingCycle !== 'custom') {
+    const mult = CYCLE_MULTIPLIERS[billingCycle];
+    const prod = monthlyMinor * mult;
+    assertSafeInteger(prod, 'cycle multiplication');
+    return prod;
+  }
+  const prod = monthlyMinor * customCycleDays;
+  assertSafeInteger(prod, 'custom cycle multiplication');
+  return Math.round(prod / 30);
 }
 
 function calculateEstimatedBilling(commercial) {
@@ -85,9 +117,19 @@ function calculateEstimatedBilling(commercial) {
   }
 
   const billingCycle = commercial.billingCycle || 'monthly';
-  const cycleMultiplier = CYCLE_MULTIPLIERS[billingCycle];
-  if (!cycleMultiplier) {
+  if (!Object.prototype.hasOwnProperty.call(CYCLE_MULTIPLIERS, billingCycle)) {
     throw new Error(`Unsupported billing cycle: '${billingCycle}'`);
+  }
+
+  let effectiveCycleDays;
+  if (billingCycle === 'custom') {
+    const days = Number(commercial.customCycleDays);
+    if (!Number.isInteger(days) || days < MIN_CUSTOM_CYCLE_DAYS || days > MAX_CUSTOM_CYCLE_DAYS) {
+      throw new Error(`Custom billing cycle requires customCycleDays integer between ${MIN_CUSTOM_CYCLE_DAYS} and ${MAX_CUSTOM_CYCLE_DAYS}.`);
+    }
+    effectiveCycleDays = days;
+  } else {
+    effectiveCycleDays = CYCLE_DEFAULT_DAYS[billingCycle];
   }
 
   const monthlyEmployeeChargesMinor = commercial.employeeBillingMethod === 'fixed_included'
@@ -98,14 +140,9 @@ function calculateEstimatedBilling(commercial) {
   const monthlyUserChargesMinor = billableLoginUsers * perUserRateMinor;
   assertSafeInteger(monthlyUserChargesMinor, 'monthlyUserChargesMinor');
 
-  const employeeChargesMinor = monthlyEmployeeChargesMinor * cycleMultiplier;
-  assertSafeInteger(employeeChargesMinor, 'employeeChargesMinor');
-
-  const userChargesMinor = monthlyUserChargesMinor * cycleMultiplier;
-  assertSafeInteger(userChargesMinor, 'userChargesMinor');
-
-  const baseFeeForCycleMinor = monthlyBaseFeeMinor * cycleMultiplier;
-  assertSafeInteger(baseFeeForCycleMinor, 'baseFeeForCycleMinor');
+  const employeeChargesMinor = prorateCycleCharge(monthlyEmployeeChargesMinor, billingCycle, effectiveCycleDays);
+  const userChargesMinor = prorateCycleCharge(monthlyUserChargesMinor, billingCycle, effectiveCycleDays);
+  const baseFeeForCycleMinor = prorateCycleCharge(monthlyBaseFeeMinor, billingCycle, effectiveCycleDays);
 
   const subtotalMinor = employeeChargesMinor + userChargesMinor + baseFeeForCycleMinor + additionalChargesMinor;
   assertSafeInteger(subtotalMinor, 'subtotalMinor');
@@ -154,10 +191,22 @@ function calculateEstimatedBilling(commercial) {
   const totalRecurringMinor = taxableAmountMinor + gstAmountMinor;
   assertSafeInteger(totalRecurringMinor, 'totalRecurringMinor');
 
+  // Normalized 30-day Monthly Equivalent
+  let monthlyEquivalentMinor;
+  if (billingCycle === 'custom') {
+    const eqProd = totalRecurringMinor * 30;
+    assertSafeInteger(eqProd, 'monthly equivalent calculation');
+    monthlyEquivalentMinor = Math.round(eqProd / effectiveCycleDays);
+  } else {
+    monthlyEquivalentMinor = Math.round(totalRecurringMinor / CYCLE_MULTIPLIERS[billingCycle]);
+  }
+
   return {
     currency: commercial.currency || 'INR',
     billingCycle,
-    cycleMultiplier,
+    customCycleDays: billingCycle === 'custom' ? effectiveCycleDays : null,
+    effectiveCycleDays,
+    cycleMultiplier: billingCycle === 'custom' ? Number((effectiveCycleDays / 30).toFixed(4)) : CYCLE_MULTIPLIERS[billingCycle],
     perEmployeeRateMinor,
     perUserRateMinor,
     monthlyBaseFeeMinor,
@@ -176,6 +225,7 @@ function calculateEstimatedBilling(commercial) {
     sgstMinor,
     igstMinor,
     totalRecurringMinor,
+    monthlyEquivalentMinor,
     formatted: {
       employeeCharges: formatMinorToMajor(employeeChargesMinor),
       userCharges: formatMinorToMajor(userChargesMinor),
@@ -185,7 +235,8 @@ function calculateEstimatedBilling(commercial) {
       discount: formatMinorToMajor(discountMinor),
       taxableAmount: formatMinorToMajor(taxableAmountMinor),
       gstAmount: formatMinorToMajor(gstAmountMinor),
-      totalRecurring: formatMinorToMajor(totalRecurringMinor)
+      totalRecurring: formatMinorToMajor(totalRecurringMinor),
+      monthlyEquivalent: formatMinorToMajor(monthlyEquivalentMinor)
     }
   };
 }
@@ -194,7 +245,11 @@ module.exports = {
   toMinorUnits,
   toBasisPoints,
   formatMinorToMajor,
+  computeRenewalDate,
   calculateEstimatedBilling,
   CYCLE_MULTIPLIERS,
+  CYCLE_DEFAULT_DAYS,
+  MIN_CUSTOM_CYCLE_DAYS,
+  MAX_CUSTOM_CYCLE_DAYS,
   MAX_SAFE_MINOR_INPUT
 };

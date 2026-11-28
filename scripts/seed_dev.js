@@ -1,16 +1,18 @@
 // Seed script for development / staging
-// Seeds the primary Platform Owner super admin
+// Requires OWNER_PASSWORD env variable or generates a one-time cryptographically random password
 'use strict';
 
-const { hashPassword } = require('../src/lib/crypto');
-const { uuidv4 } = require('../src/lib/crypto');
+const { hashPassword, uuidv4, randomToken } = require('../src/lib/crypto');
 
 async function seed() {
   const email = process.env.OWNER_EMAIL || 'superadmin@oneclicksolution.online';
-  const rawPassword = process.env.OWNER_PASSWORD || 'Owner@OneClick2026!';
+  const rawPassword = process.env.OWNER_PASSWORD || randomToken(16);
   const fullName = 'Global Platform Owner';
 
   console.log(`Generating seed credentials for: ${email}`);
+  if (!process.env.OWNER_PASSWORD) {
+    console.log(`Generated temporary password (change immediately): ${rawPassword}`);
+  }
   const passHash = await hashPassword(rawPassword);
   const id = uuidv4();
 
