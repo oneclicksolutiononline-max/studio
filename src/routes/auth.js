@@ -2,11 +2,21 @@
 'use strict';
 
 const { verifyPassword, uuidv4, hashSha256, randomToken } = require('../lib/crypto');
-const { signJwt } = require('../lib/jwt');
+const { signJwt, resolveJwtSecret } = require('../lib/jwt');
 const { queryOne, execute, query } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
 
 async function handleLogin(req, env) {
+  let secret;
+  try {
+    secret = resolveJwtSecret(env);
+  } catch (err) {
+    return new Response(JSON.stringify({ error: 'AUTH_CONFIGURATION_ERROR', message: 'Authentication service is not configured.' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
   let body;
   try {
     body = await req.json();
@@ -104,7 +114,6 @@ async function handleLogin(req, env) {
   );
 
   // Generate Access Token (JWT - 15 minutes)
-  const secret = env.JWT_SECRET || 'dev-secret-oneclick-saas-platform-2026-key';
   const token = await signJwt(
     {
       sub: user.id,

@@ -4,11 +4,20 @@
 const {
   toMinorUnits,
   toBasisPoints,
+  parseStrictIsoDate,
   computeRenewalDate,
   CYCLE_MULTIPLIERS,
   MIN_CUSTOM_CYCLE_DAYS,
   MAX_CUSTOM_CYCLE_DAYS
 } = require('./pricing');
+
+const ALLOWED_EMPLOYEE_BILLING_METHODS = Object.freeze(['per_employee', 'tiered', 'fixed_included']);
+const ALLOWED_DISCOUNT_TYPES = Object.freeze(['none', 'fixed', 'percentage']);
+const ALLOWED_TAX_TYPES = Object.freeze(['CGST_SGST', 'IGST', 'EXEMPT']);
+const ALLOWED_SUBSCRIPTION_TYPES = Object.freeze(['standard', 'custom', 'enterprise']);
+const ALLOWED_SUBSCRIPTION_STATUSES = Object.freeze(['draft', 'pending_activation', 'trial', 'active', 'suspended', 'expired']);
+const ALLOWED_AGREEMENT_STATUSES = Object.freeze(['not_required', 'pending', 'signed', 'verified']);
+const ALLOWED_SEAT_POLICIES = Object.freeze(['approval_required', 'hard_block']);
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
@@ -79,6 +88,37 @@ function isValidCompanyCode(val) {
 
 function pick(incoming, fallback) {
   return incoming !== undefined ? incoming : fallback;
+}
+
+function validateEnum(incoming, fallback, allowedValues, fieldKey, errors) {
+  if (incoming === undefined) return fallback;
+  if (typeof incoming !== 'string') {
+    errors[fieldKey] = `Invalid ${fieldKey}. Must be one of: ${allowedValues.join(', ')}`;
+    return fallback;
+  }
+  const trimmed = incoming.trim();
+  if (!trimmed || !allowedValues.includes(trimmed)) {
+    errors[fieldKey] = `Invalid ${fieldKey}. Allowed: ${allowedValues.join(', ')}`;
+    return fallback;
+  }
+  return trimmed;
+}
+
+function validateOptionalDate(incoming, fallback, fieldKey, errors) {
+  if (incoming === undefined) return fallback || null;
+  if (incoming === null) return null;
+  if (typeof incoming !== 'string') {
+    errors[fieldKey] = `Invalid ${fieldKey}. Expected YYYY-MM-DD date string or empty.`;
+    return null;
+  }
+  const trimmed = incoming.trim();
+  if (!trimmed) return null;
+  const parsed = parseStrictIsoDate(trimmed);
+  if (!parsed) {
+    errors[fieldKey] = `Invalid ${fieldKey}. Must be a valid calendar date in YYYY-MM-DD format.`;
+    return null;
+  }
+  return parsed;
 }
 
 function validateOnboardingPayload(payload, { isDraft = false, existing = null } = {}) {
@@ -201,22 +241,56 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
   const monthlyBaseFeeMajor = pick(commercial.monthlyBaseFee, exC ? (exC.monthly_base_fee_minor / 100) : 0);
   const additionalChargesMajor = pick(commercial.additionalCharges, exC ? (exC.additional_charges_minor / 100) : 0);
   const setupFeeMajor = pick(commercial.setupFee, exC ? (exC.setup_fee_minor / 100) : 0);
-  const discountType = normalizeStr(pick(commercial.discountType, exC ? exC.discount_type : 'none')) || 'none';
+  const discountType = validateEnum(
+    commercial.discountType,
+    exC ? exC.discount_type : 'none',
+    ALLOWED_DISCOUNT_TYPES,
+    'discountType',
+    errors
+  );
+  const employeeBillingMethod = validateEnum(
+    commercial.employeeBillingMethod,
+    exC ? exC.employee_billing_method : 'per_employee',
+    ALLOWED_EMPLOYEE_BILLING_METHODS,
+    'employeeBillingMethod',
+    errors
+  );
+  const taxType = validateEnum(
+    commercial.taxType,
+    exC ? exC.tax_type : 'CGST_SGST',
+    ALLOWED_TAX_TYPES,
+    'taxType',
+    errors
+  );
+  const additionalSeatPolicy = validateEnum(
+    limits.additionalSeatPolicy,
+    exL ? exL.additional_seat_policy : 'approval_required',
+    ALLOWED_SEAT_POLICIES,
+    'additionalSeatPolicy',
+    errors
+  );
+
   const discountValueInput = pick(
     commercial.discountValue,
     exC ? (exC.discount_type === 'percentage' ? (exC.discount_value / 100) : (exC.discount_value / 100)) : 0
   );
   const gstRatePercent = pick(commercial.gstRatePercent, exC ? (exC.gst_rate_bps / 100) : 18);
 
-  // R2-03: Authoritative synchronized billing cycle across commercial & subscription
+  // R2-03 & A2-02: Authoritative synchronized billing cycle across commercial & subscription
   const hasCommCycle = commercial.billingCycle !== undefined;
   const hasSubCycle = subscription.billingCycle !== undefined;
-  const commCycleIn = hasCommCycle ? normalizeStr(commercial.billingCycle) : undefined;
-  const subCycleIn = hasSubCycle ? normalizeStr(subscription.billingCycle) : undefined;
-  if (hasCommCycle && hasSubCycle && commCycleIn !== subCycleIn) {
+  const commCycleIn = hasCommCycle ? (typeof commercial.billingCycle === 'string' ? commercial.billingCycle.trim() : null) : undefined;
+  const subCycleIn = hasSubCycle ? (typeof subscription.billingCycle === 'string' ? subscription.billingCycle.trim() : null) : undefined;
+  if (hasCommCycle && (!commCycleIn || !Object.prototype.hasOwnProperty.call(CYCLE_MULTIPLIERS, commCycleIn))) {
+    errors.billingCycle = `Invalid commercial billingCycle. Allowed: ${Object.keys(CYCLE_MULTIPLIERS).join(', ')}`;
+  }
+  if (hasSubCycle && (!subCycleIn || !Object.prototype.hasOwnProperty.call(CYCLE_MULTIPLIERS, subCycleIn))) {
+    errors.billingCycle = `Invalid subscription billingCycle. Allowed: ${Object.keys(CYCLE_MULTIPLIERS).join(', ')}`;
+  }
+  if (hasCommCycle && hasSubCycle && commCycleIn && subCycleIn && commCycleIn !== subCycleIn) {
     errors.billingCycle = `Commercial billingCycle ('${commCycleIn}') and subscription billingCycle ('${subCycleIn}') must match.`;
   }
-  const billingCycle = (hasCommCycle ? commCycleIn : (hasSubCycle ? subCycleIn : (exC ? exC.billing_cycle : (exS ? exS.billing_cycle : 'monthly')))) || 'monthly';
+  const billingCycle = (!errors.billingCycle && (hasCommCycle ? commCycleIn : (hasSubCycle ? subCycleIn : (exC ? exC.billing_cycle : (exS ? exS.billing_cycle : 'monthly'))))) || 'monthly';
 
   const checkMoneyField = (val, key) => {
     try { toMinorUnits(val); }
@@ -228,21 +302,21 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
   checkMoneyField(additionalChargesMajor, 'additionalCharges');
   checkMoneyField(setupFeeMajor, 'setupFee');
 
-  if (!['none', 'fixed', 'percentage'].includes(discountType)) {
-    errors.discountType = 'Invalid discount type.';
-  } else if (discountType === 'fixed') {
-    checkMoneyField(discountValueInput, 'discountValue');
-  } else if (discountType === 'percentage') {
-    try { toBasisPoints(discountValueInput); }
-    catch (e) { errors.discountValue = e.message; }
-  } else if (Number(discountValueInput) < 0) {
-    errors.discountValue = 'Discount value cannot be negative.';
+  if (!errors.discountType) {
+    if (discountType === 'fixed') {
+      checkMoneyField(discountValueInput, 'discountValue');
+    } else if (discountType === 'percentage') {
+      try { toBasisPoints(discountValueInput); }
+      catch (e) { errors.discountValue = e.message; }
+    } else if (Number(discountValueInput) < 0) {
+      errors.discountValue = 'Discount value cannot be negative.';
+    }
   }
 
   try { toBasisPoints(gstRatePercent); }
   catch (e) { errors.gstRatePercent = e.message; }
 
-  if (!Object.prototype.hasOwnProperty.call(CYCLE_MULTIPLIERS, billingCycle)) {
+  if (!errors.billingCycle && !Object.prototype.hasOwnProperty.call(CYCLE_MULTIPLIERS, billingCycle)) {
     errors.billingCycle = `Invalid billing cycle. Allowed: ${Object.keys(CYCLE_MULTIPLIERS).join(', ')}`;
   }
 
@@ -258,30 +332,67 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
     }
   }
 
-  // Step 5: Subscription validation & synchronized start/renewal dates
+  // Step 5: Subscription validation & synchronized strict calendar dates (A2-04 & A2-05)
   const defaultStart = new Date().toISOString().slice(0, 10);
-  const effectiveStartDate = normalizeStr(pick(commercial.subscriptionStartDate, pick(subscription.startDate, exC ? exC.subscription_start_date : defaultStart))) || defaultStart;
+  const hasCommStart = commercial.subscriptionStartDate !== undefined;
+  const hasSubStart = subscription.startDate !== undefined;
+  const commStartParsed = hasCommStart ? parseStrictIsoDate(commercial.subscriptionStartDate) : undefined;
+  const subStartParsed = hasSubStart ? parseStrictIsoDate(subscription.startDate) : undefined;
+  if (hasCommStart && !commStartParsed) {
+    errors.subscriptionStartDate = 'Subscription start date must be a valid calendar date in YYYY-MM-DD format.';
+  }
+  if (hasSubStart && !subStartParsed) {
+    errors.subscriptionStartDate = 'Subscription start date must be a valid calendar date in YYYY-MM-DD format.';
+  }
+  if (hasCommStart && hasSubStart && commStartParsed && subStartParsed && commStartParsed !== subStartParsed) {
+    errors.subscriptionStartDate = 'Commercial subscriptionStartDate and subscription startDate must match when both are provided.';
+  }
+  const effectiveStartDate = commStartParsed || subStartParsed || (exC ? exC.subscription_start_date : defaultStart);
+
+  const hasBillingStart = commercial.billingStartDate !== undefined;
+  const billingStartParsed = hasBillingStart ? parseStrictIsoDate(commercial.billingStartDate) : undefined;
+  if (hasBillingStart && !billingStartParsed) {
+    errors.billingStartDate = 'Billing start date must be a valid calendar date in YYYY-MM-DD format.';
+  }
+  const effectiveBillingStartDate = billingStartParsed || (exC ? exC.billing_start_date : effectiveStartDate);
 
   let defaultRen = null;
-  if (!errors.billingCycle && !errors.customCycleDays) {
+  if (!errors.billingCycle && !errors.customCycleDays && !errors.subscriptionStartDate && parseStrictIsoDate(effectiveStartDate)) {
     defaultRen = computeRenewalDate(effectiveStartDate, billingCycle, customCycleDays);
   } else {
     defaultRen = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   }
 
+  const hasCommRen = commercial.renewalDate !== undefined;
+  const hasSubRen = subscription.renewalDate !== undefined;
+  const commRenParsed = hasCommRen ? parseStrictIsoDate(commercial.renewalDate) : undefined;
+  const subRenParsed = hasSubRen ? parseStrictIsoDate(subscription.renewalDate) : undefined;
+  if ((hasCommRen && !commRenParsed) || (hasSubRen && !subRenParsed)) {
+    errors.renewalDate = 'Renewal date must be a valid calendar date in YYYY-MM-DD format.';
+  } else if (hasCommRen && hasSubRen && commRenParsed !== subRenParsed) {
+    errors.renewalDate = 'Commercial renewalDate and subscription renewalDate must match when both are provided.';
+  }
   const cycleChanged = exC && (billingCycle !== exC.billing_cycle || customCycleDays !== exC.custom_cycle_days);
-  const explicitRenewal = pick(commercial.renewalDate, subscription.renewalDate);
-  const effectiveRenewalDate = explicitRenewal !== undefined
-    ? normalizeStr(explicitRenewal)
-    : (cycleChanged || !exC ? defaultRen : exC.renewal_date);
+  const startChanged = exC && effectiveStartDate !== exC.subscription_start_date;
+  const effectiveRenewalDate = (commRenParsed || subRenParsed) !== undefined
+    ? (commRenParsed || subRenParsed)
+    : (cycleChanged || startChanged || !exC ? defaultRen : exC.renewal_date);
 
   const subName = normalizeStr(pick(subscription.subscriptionName, exS ? exS.subscription_name : '')) || `${normCompany.companyName} Subscription`;
-  const subType = normalizeStr(pick(subscription.subscriptionType, exS ? exS.subscription_type : 'custom')) || 'custom';
-  const subStatus = normalizeStr(pick(subscription.status, exS ? exS.status : (isDraft ? 'draft' : 'active')));
-  const allowedSubStatuses = ['draft', 'pending_activation', 'trial', 'active', 'suspended', 'expired'];
-  if (!allowedSubStatuses.includes(subStatus)) {
-    errors.subscriptionStatus = `Invalid subscription status. Allowed: ${allowedSubStatuses.join(', ')}`;
-  }
+  const subType = validateEnum(
+    subscription.subscriptionType,
+    exS ? exS.subscription_type : 'custom',
+    ALLOWED_SUBSCRIPTION_TYPES,
+    'subscriptionType',
+    errors
+  );
+  const subStatus = validateEnum(
+    subscription.status,
+    exS ? exS.status : (isDraft ? 'draft' : 'active'),
+    ALLOWED_SUBSCRIPTION_STATUSES,
+    'subscriptionStatus',
+    errors
+  );
 
   // Step 6: Company Admin Contact validation
   const normAdmin = {
@@ -297,47 +408,82 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
     if (!isValidMobile(normAdmin.mobile, country)) errors.adminMobile = 'Valid Company Admin mobile is required.';
   }
 
-  // Step 7: Documents metadata (canonical sorted categories)
+  // Step 7: Documents metadata (canonical sorted categories + strict optional date & enum checks)
+  const agreementStatus = validateEnum(
+    documents.agreementStatus,
+    exO ? exO.agreement_status : 'pending',
+    ALLOWED_AGREEMENT_STATUSES,
+    'agreementStatus',
+    errors
+  );
+  const agreementDate = validateOptionalDate(documents.agreementDate, exO ? exO.agreement_date : null, 'agreementDate', errors);
+  const contractStartDate = validateOptionalDate(documents.contractStartDate, exO ? exO.contract_start_date : null, 'contractStartDate', errors);
+  const contractEndDate = validateOptionalDate(documents.contractEndDate, exO ? exO.contract_end_date : null, 'contractEndDate', errors);
+  const trialStartDate = validateOptionalDate(subscription.trialStartDate, exS ? exS.trial_start_date : null, 'trialStartDate', errors);
+  const trialEndDate = validateOptionalDate(subscription.trialEndDate, exS ? exS.trial_end_date : null, 'trialEndDate', errors);
+
   const exCats = exO && exO.document_categories_json ? (() => { try { return JSON.parse(exO.document_categories_json); } catch (e) { return ['Agreement', 'GST Certificate', 'PAN']; } })() : ['Agreement', 'GST Certificate', 'PAN'];
   const rawCats = Array.isArray(documents.categories) ? documents.categories : exCats;
   const normCategories = Array.from(new Set(rawCats.map(normalizeStr).filter(Boolean))).sort();
 
   const normDocs = {
     agreementRequired: Boolean(pick(documents.agreementRequired, exO ? exO.agreement_required === 1 : true)),
-    agreementStatus: normalizeStr(pick(documents.agreementStatus, exO ? exO.agreement_status : 'pending')) || 'pending',
-    agreementDate: pick(documents.agreementDate, exO ? exO.agreement_date : null) || null,
-    contractStartDate: pick(documents.contractStartDate, exO ? exO.contract_start_date : null) || null,
-    contractEndDate: pick(documents.contractEndDate, exO ? exO.contract_end_date : null) || null,
+    agreementStatus,
+    agreementDate,
+    contractStartDate,
+    contractEndDate,
     categories: normCategories,
     notes: normalizeStr(pick(documents.notes, exO ? (exO.document_notes || '') : ''))
   };
 
-  // R2-04: Canonicalize and sort products & modules for deterministic hashing
+  // R2-04 & A2-04: Validate & reject duplicate products/modules, then sort canonically
+  if (payload.products !== undefined && !Array.isArray(payload.products)) {
+    errors.products = 'Products must be an array.';
+  }
   const rawProducts = Array.isArray(payload.products)
     ? payload.products
     : (existing ? existing.products.map(p => ({ productKey: p.product_key, isEnabled: p.is_enabled === 1, config: p.config_json ? JSON.parse(p.config_json) : null })) : []);
-  const normProducts = rawProducts
-    .filter(p => p && normalizeStr(p.productKey))
-    .map(p => ({
-      productKey: normalizeStr(p.productKey),
-      isEnabled: Boolean(p.isEnabled),
-      config: p.config || null
-    }))
-    .sort((a, b) => a.productKey.localeCompare(b.productKey));
+  const seenProducts = new Set();
+  const normProducts = [];
+  for (const p of rawProducts) {
+    const pk = p ? normalizeStr(p.productKey) : '';
+    if (!pk) continue;
+    if (seenProducts.has(pk)) {
+      errors.products = `Duplicate product entry '${pk}' is not allowed.`;
+      break;
+    }
+    seenProducts.add(pk);
+    normProducts.push({ productKey: pk, isEnabled: Boolean(p.isEnabled), config: p.config || null });
+  }
+  normProducts.sort((a, b) => a.productKey.localeCompare(b.productKey));
 
+  if (payload.modules !== undefined && !Array.isArray(payload.modules)) {
+    errors.modules = 'Modules must be an array.';
+  }
   const rawModules = Array.isArray(payload.modules)
     ? payload.modules
     : (existing ? existing.modules.map(m => ({ productKey: m.product_key, moduleKey: m.module_key, isEnabled: m.is_enabled === 1, moduleLimit: m.module_limit, featureFlags: m.feature_flags_json ? JSON.parse(m.feature_flags_json) : null })) : []);
-  const normModules = rawModules
-    .filter(m => m && normalizeStr(m.productKey) && normalizeStr(m.moduleKey))
-    .map(m => ({
-      productKey: normalizeStr(m.productKey),
-      moduleKey: normalizeStr(m.moduleKey),
+  const seenModules = new Set();
+  const normModules = [];
+  for (const m of rawModules) {
+    const pk = m ? normalizeStr(m.productKey) : '';
+    const mk = m ? normalizeStr(m.moduleKey) : '';
+    if (!pk || !mk) continue;
+    const composite = `${pk}:${mk}`;
+    if (seenModules.has(composite)) {
+      errors.modules = `Duplicate module entry '${composite}' is not allowed.`;
+      break;
+    }
+    seenModules.add(composite);
+    normModules.push({
+      productKey: pk,
+      moduleKey: mk,
       isEnabled: Boolean(m.isEnabled),
       moduleLimit: m.moduleLimit != null ? Number(m.moduleLimit) : null,
       featureFlags: m.featureFlags || null
-    }))
-    .sort((a, b) => `${a.productKey}:${a.moduleKey}`.localeCompare(`${b.productKey}:${b.moduleKey}`));
+    });
+  }
+  normModules.sort((a, b) => `${a.productKey}:${a.moduleKey}`.localeCompare(`${b.productKey}:${b.moduleKey}`));
 
   const safeMajor = v => { try { return toMinorUnits(v) / 100; } catch (_) { return 0; } };
 
@@ -348,7 +494,7 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
       company: normCompany,
       commercial: {
         currency: normalizeUpper(pick(commercial.currency, exC ? exC.currency : 'INR')) || 'INR',
-        employeeBillingMethod: normalizeStr(pick(commercial.employeeBillingMethod, exC ? exC.employee_billing_method : 'per_employee')) || 'per_employee',
+        employeeBillingMethod,
         purchasedEmployeeLimit: purchasedEmployees,
         billableEmployees,
         perEmployeeRateMajor: safeMajor(perEmployeeRateMajor),
@@ -365,12 +511,12 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
         customCycleDays,
         subscriptionStartDate: effectiveStartDate,
         renewalDate: effectiveRenewalDate,
-        billingStartDate: normalizeStr(pick(commercial.billingStartDate, exC ? exC.billing_start_date : effectiveStartDate)) || effectiveStartDate,
+        billingStartDate: effectiveBillingStartDate,
         gracePeriodDays,
         paymentTerms: normalizeStr(pick(commercial.paymentTerms, exC ? exC.payment_terms : 'Net 15')) || 'Net 15',
         gstEnabled: Boolean(pick(commercial.gstEnabled, exC ? exC.gst_enabled === 1 : true)),
         gstRatePercent: Number(gstRatePercent),
-        taxType: normalizeUpper(pick(commercial.taxType, exC ? exC.tax_type : 'CGST_SGST')) || 'CGST_SGST'
+        taxType
       },
       limits: {
         purchasedEmployees,
@@ -379,7 +525,7 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
         billableUsersLimit: billableUsers,
         excludeAdminFromBillable: pick(limits.adminExclusion, exL ? exL.exclude_admin_from_billable === 1 : true) ? 1 : 0,
         maxAdmins,
-        additionalSeatPolicy: normalizeStr(pick(limits.additionalSeatPolicy, exL ? exL.additional_seat_policy : 'approval_required')) || 'approval_required',
+        additionalSeatPolicy,
         seatRequestEnabled: pick(limits.seatRequestEnabled, exL ? exL.seat_request_enabled === 1 : true) ? 1 : 0,
         storageLimitGb
       },
@@ -391,8 +537,8 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
         renewalDate: effectiveRenewalDate,
         billingCycle,
         trialEnabled: pick(subscription.trialEnabled, exS ? exS.trial_enabled === 1 : false) ? 1 : 0,
-        trialStartDate: pick(subscription.trialStartDate, exS ? exS.trial_start_date : null) || null,
-        trialEndDate: pick(subscription.trialEndDate, exS ? exS.trial_end_date : null) || null,
+        trialStartDate,
+        trialEndDate,
         gracePeriodDays,
         status: subStatus
       },

@@ -2,7 +2,7 @@
 // Validates JWT, verifies session revocation against D1 user_sessions, and attaches user identity
 'use strict';
 
-const { verifyJwt } = require('../lib/jwt');
+const { verifyJwt, resolveJwtSecret } = require('../lib/jwt');
 const { queryOne } = require('../lib/db');
 
 function parseCookies(cookieHeader = '') {
@@ -30,7 +30,12 @@ async function authenticate(req, env) {
     return { authenticated: false, error: 'MISSING_TOKEN', status: 401 };
   }
 
-  const secret = env.JWT_SECRET || 'dev-secret-oneclick-saas-platform-2026-key';
+  let secret;
+  try {
+    secret = resolveJwtSecret(env);
+  } catch (err) {
+    return { authenticated: false, error: 'AUTH_CONFIGURATION_ERROR', status: 500 };
+  }
   const payload = await verifyJwt(token, secret, {
     issuer: env.JWT_ISSUER || 'https://studio.oneclicksolution.online',
     audience: env.JWT_AUDIENCE || 'oneclick-saas',

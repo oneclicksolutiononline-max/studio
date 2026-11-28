@@ -76,9 +76,25 @@ function formatMinorToMajor(minorUnits) {
   return `${negative ? '-' : ''}${whole}.${frac}`;
 }
 
+function parseStrictIsoDate(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return trimmed;
+}
+
 function computeRenewalDate(startDateStr, billingCycle, customCycleDays = null) {
-  const startMs = Date.parse(startDateStr);
-  const baseMs = Number.isNaN(startMs) ? Date.now() : startMs;
+  const validStart = parseStrictIsoDate(startDateStr);
+  if (!validStart) {
+    throw new Error(`Invalid start date for renewal calculation: '${startDateStr}'`);
+  }
+  const baseMs = Date.parse(`${validStart}T00:00:00.000Z`);
   const days = billingCycle === 'custom'
     ? Number(customCycleDays)
     : (CYCLE_DEFAULT_DAYS[billingCycle] || 30);
@@ -245,6 +261,7 @@ module.exports = {
   toMinorUnits,
   toBasisPoints,
   formatMinorToMajor,
+  parseStrictIsoDate,
   computeRenewalDate,
   calculateEstimatedBilling,
   CYCLE_MULTIPLIERS,

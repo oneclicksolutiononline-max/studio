@@ -113,28 +113,38 @@ async function handleCreateTenant(req, env, user) {
     }, 400);
   }
 
-  // R2-02: Strict Idempotency Key Type & Format Validation before any DB call
+  // R2-02 & A2-04: Strict Idempotency Key Type, Format & Header/Body Conflict Validation before any DB call
   const headerKey = req.headers.get('x-idempotency-key');
   const hasHeaderKey = headerKey !== null;
   const hasBodyKey = Object.prototype.hasOwnProperty.call(body, 'idempotencyKey');
   let idempotencyKey = null;
 
-  if (hasHeaderKey || hasBodyKey) {
+  const validateIdemKey = raw => {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    return /^[A-Za-z0-9_-]{1,128}$/.test(trimmed) ? trimmed : null;
+  };
+
+  if (hasHeaderKey && hasBodyKey) {
+    const validHdr = validateIdemKey(headerKey);
+    const validBody = validateIdemKey(body.idempotencyKey);
+    if (!validHdr || !validBody || validHdr !== validBody) {
+      return jsonRes({
+        error: 'INVALID_IDEMPOTENCY_KEY',
+        message: 'X-Idempotency-Key header and body idempotencyKey must both be valid and match when both are provided.'
+      }, 400);
+    }
+    idempotencyKey = validHdr;
+  } else if (hasHeaderKey || hasBodyKey) {
     const rawKey = hasHeaderKey ? headerKey : body.idempotencyKey;
-    if (typeof rawKey !== 'string') {
+    const validKey = validateIdemKey(rawKey);
+    if (!validKey) {
       return jsonRes({
         error: 'INVALID_IDEMPOTENCY_KEY',
         message: 'Idempotency key must be a non-empty string (1–128 alphanumeric, hyphen, or underscore characters).'
       }, 400);
     }
-    const trimmedKey = rawKey.trim();
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(trimmedKey)) {
-      return jsonRes({
-        error: 'INVALID_IDEMPOTENCY_KEY',
-        message: 'Idempotency key must be 1–128 alphanumeric, hyphen, or underscore characters.'
-      }, 400);
-    }
-    idempotencyKey = trimmedKey;
+    idempotencyKey = validKey;
   }
 
   const isDraft = body.onboardingState === 'draft';
@@ -385,6 +395,9 @@ async function handleCreateTenant(req, env, user) {
     await batch(env.DB, statements);
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
+    if (msg.includes('CHECK constraint failed') || msg.includes('SQLITE_CONSTRAINT_CHECK')) {
+      return jsonRes({ error: 'VALIDATION_ERROR', message: 'Database constraint validation failed.' }, 400);
+    }
     if (msg.includes('UNIQUE constraint failed') || msg.includes('SQLITE_CONSTRAINT_UNIQUE')) {
       if (idempotencyKey) {
         const winner = await queryOne(env.DB, 'SELECT tenant_id, request_hash FROM tenant_onboarding_records WHERE idempotency_key = ?', [idempotencyKey]);
@@ -665,7 +678,7 @@ async function handleUpdateTenantStatus(req, env, user, tenantId) {
     return jsonRes({ error: 'INVALID_STATUS', message: `Status must be one of: ${allowedStatuses.join(', ')}` }, 400);
   }
 
-  const tenant = await queryOne(env.DB, 'SELECT id, status FROM tenants WHERE id = ?', [tenantId]);
+  const tenant = await queryOne(env.DB, 'SELECT id, status FROM tenants WHERE id = ? AND deleted_at IS NULL', [tenantId]);
   if (!tenant) return jsonRes({ error: 'NOT_FOUND', message: 'Tenant not found.' }, 404);
 
   const oldStatus = tenant.status;

@@ -4,6 +4,32 @@
 
 const crypto = globalThis.crypto;
 const ALLOWED_ALGORITHMS = ['HS256'];
+const DEV_FALLBACK_JWT_SECRET = 'dev-secret-oneclick-saas-platform-2026-key';
+
+class JwtConfigError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'JwtConfigError';
+  }
+}
+
+function resolveJwtSecret(env) {
+  const isDev = Boolean(env && env.ENVIRONMENT === 'development');
+  const configured = env && typeof env.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
+
+  if (configured) {
+    if (!isDev && configured === DEV_FALLBACK_JWT_SECRET) {
+      throw new JwtConfigError('Development fallback JWT secret is forbidden outside development.');
+    }
+    return configured;
+  }
+
+  if (isDev) {
+    return DEV_FALLBACK_JWT_SECRET;
+  }
+
+  throw new JwtConfigError('JWT_SECRET must be configured in non-development environments.');
+}
 
 function base64UrlEncode(str) {
   const bytes = typeof str === 'string' ? new TextEncoder().encode(str) : new Uint8Array(str);
@@ -145,6 +171,9 @@ async function verifyJwt(token, secret, options = {}) {
 module.exports = {
   signJwt,
   verifyJwt,
+  resolveJwtSecret,
+  JwtConfigError,
+  DEV_FALLBACK_JWT_SECRET,
   base64UrlEncode,
   base64UrlDecode,
   ALLOWED_ALGORITHMS

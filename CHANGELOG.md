@@ -4,6 +4,19 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 2.3 Security & Validation Remediation] — 2026-11-28
+
+### Security & Fixes
+- **A2-01 (Fail-Closed JWT Secret)**: Added shared `resolveJwtSecret()` in `src/lib/jwt.js` used by both `src/middleware/auth.js` and `src/routes/auth.js`; fails closed (`500 AUTH_CONFIGURATION_ERROR`) whenever `ENVIRONMENT !== 'development'` and `JWT_SECRET` is missing or equals the dev fallback.
+- **A2-02 (Pre-DB Enum Validation)**: Validated `taxType`, `employeeBillingMethod`, `subscriptionType`, `agreementStatus`, `discountType`, `billingCycle`, `subscriptionStatus`, and `additionalSeatPolicy` strictly in `src/lib/validation.js` before any DB write, plus added `SQLITE_CONSTRAINT_CHECK` handling in `handleCreateTenant()` (`src/routes/owner.js`).
+- **A2-03 (CORS Preflight)**: Added `PUT` to `Access-Control-Allow-Methods` and `X-Idempotency-Key` to `Access-Control-Allow-Headers` in `src/lib/cors.js`.
+- **A2-04 & A2-05 (Normalization, Conflicts & Dates)**: Rejected duplicate `products`/`modules` as `400 VALIDATION_ERROR`; rejected conflicting `X-Idempotency-Key` header vs `body.idempotencyKey` with `400 INVALID_IDEMPOTENCY_KEY`; implemented `parseStrictIsoDate()` and `validateOptionalDate()` trimming optional dates and rejecting impossible/malformed calendar dates (such as `2026-02-30` or `2025-02-29`).
+- **A2-06 (`seed_dev.js` Production Guard)**: Refused production/unconfirmed execution and missing `OWNER_PASSWORD` without fallback generation or secret output.
+- **A2-07 (Soft-Deleted Tenant Status Guard)**: Added `AND deleted_at IS NULL` in `handleUpdateTenantStatus()` (`404 NOT_FOUND`).
+- **Tests**: Added 15 tests in `test/phase2_3_remediation.test.js` (`93/93` total passing) + live `wrangler dev`, local D1, disposable migration apply, and `seed_dev` CLI verification.
+
+---
+
 ## [Phase 2.2 Security & Billing Remediation] — 2026-11-28
 
 ### Security & Fixes
