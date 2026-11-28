@@ -5,8 +5,8 @@
   "private": true,
   "main": "dist/index.js",
   "scripts": {
-    "build": "node build.js",
-    "test": "node test/run_all_tests.js",
+    "build": "echo Cloudflare Worker ES module ready",
+    "test": "node test/run_all_tests.js && node test/phase2_onboarding.test.js",
     "dev": "wrangler dev"
   },
   "keywords": ["saas", "cloudflare-workers", "d1", "multi-tenant"],

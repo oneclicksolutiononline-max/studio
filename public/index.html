@@ -3,452 +3,223 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OneClick Studio — SaaS Platform</title>
-  <style>
-    :root {
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --bg-main: #f8fafc;
-      --surface: #ffffff;
-      --text: #0f172a;
-      --text-muted: #64748b;
-      --border: #e2e8f0;
-      --danger: #ef4444;
-      --success: #10b981;
-      --warning: #f59e0b;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg-main); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
-    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; }
-    .brand { font-size: 1.25rem; font-weight: 700; color: var(--primary); display: flex; align-items: center; gap: 0.5rem; }
-    .badge { padding: 0.25rem 0.6rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; }
-    .badge-owner { background: #fee2e2; color: #991b1b; }
-    .badge-admin { background: #dbeafe; color: #1e40af; }
-    .badge-active { background: #dcfce7; color: #166534; }
-    .badge-suspended { background: #fef3c7; color: #92400e; }
-    main { flex: 1; padding: 2rem; max-width: 1200px; margin: 0 auto; width: 100%; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
-    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
-    .stat-val { font-size: 1.75rem; font-weight: 700; color: var(--text); margin-top: 0.25rem; }
-    .stat-label { font-size: 0.85rem; color: var(--text-muted); font-weight: 500; }
-    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 0.6rem 1.2rem; border-radius: 0.5rem; font-size: 0.9rem; font-weight: 600; cursor: pointer; border: none; transition: background 0.15s; }
-    .btn-primary { background: var(--primary); color: #fff; }
-    .btn-primary:hover { background: var(--primary-hover); }
-    .btn-danger { background: var(--danger); color: #fff; }
-    .btn-secondary { background: var(--surface); border: 1px solid var(--border); color: var(--text); }
-    .btn-secondary:hover { background: #f1f5f9; }
-    .btn-sm { padding: 0.35rem 0.75rem; font-size: 0.8rem; }
-    input, select, textarea { width: 100%; padding: 0.6rem 0.8rem; border: 1px solid var(--border); border-radius: 0.5rem; font-size: 0.9rem; margin-top: 0.35rem; }
-    input:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.15); }
-    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
-    th, td { text-align: left; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
-    th { color: var(--text-muted); font-weight: 600; background: #f8fafc; }
-    .progress-bar { width: 100%; height: 0.6rem; background: #e2e8f0; border-radius: 9999px; overflow: hidden; margin-top: 0.5rem; }
-    .progress-fill { height: 100%; background: var(--primary); transition: width 0.3s; }
-    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); align-items: center; justify-content: center; z-index: 50; }
-    .modal-content { background: var(--surface); border-radius: 0.75rem; width: 100%; max-width: 500px; padding: 2rem; position: relative; }
-    .toast { position: fixed; bottom: 2rem; right: 2rem; background: #1e293b; color: #fff; padding: 0.8rem 1.4rem; border-radius: 0.5rem; font-size: 0.9rem; box-shadow: 0 4px 6px rgba(0,0,0,0.1); z-index: 100; display: none; }
-    .form-group { margin-bottom: 1rem; }
-  </style>
+  <title>OneClick Studio — Enterprise SaaS Control Plane</title>
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
-      OneClick Studio
+  <!-- LOGIN VIEW -->
+  <div id="view_login" class="auth-shell">
+    <div class="auth-card">
+      <div style="display:flex;align-items:center;gap:0.65rem;margin-bottom:1.25rem;color:var(--primary);font-weight:700;font-size:1.2rem;">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+        OneClick Studio
+      </div>
+      <h1 style="font-size:1.35rem;font-weight:700;margin-bottom:0.35rem;">Sign in to Control Plane</h1>
+      <p style="font-size:0.875rem;color:var(--text-muted);margin-bottom:1.5rem;">Multi-tenant SaaS management &amp; provisioning.</p>
+      <form id="form_login">
+        <div class="form-group">
+          <label class="form-label">Email Address</label>
+          <input type="email" id="login_email" required placeholder="superadmin@oneclicksolution.online">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Password</label>
+          <input type="password" id="login_password" required placeholder="••••••••">
+        </div>
+        <button type="submit" id="btn_login" class="btn btn-primary" style="width:100%;margin-top:0.5rem;">Sign In</button>
+      </form>
     </div>
-    <div id="user_nav" style="display: none; align-items: center; gap: 1rem;">
-      <span id="tenant_switcher_wrap" style="display: none;">
-        <select id="tenant_switcher" style="margin: 0; padding: 0.4rem 0.6rem;"></select>
-      </span>
-      <span id="user_badge" class="badge"></span>
-      <span id="user_display" style="font-weight: 600; font-size: 0.9rem;"></span>
-      <button class="btn btn-secondary btn-sm" onclick="logout()">Sign Out</button>
-    </div>
-  </header>
+  </div>
 
-  <main>
-    <!-- LOGIN VIEW -->
-    <div id="view_login" style="max-width: 420px; margin: 4rem auto;">
-      <div class="card">
-        <h2 style="font-size: 1.5rem; margin-bottom: 0.5rem;">Sign In to Studio</h2>
-        <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem;">Enter your OneClick platform credentials.</p>
-        
-        <form id="form_login" onsubmit="event.preventDefault(); submitLogin();">
-          <div class="form-group">
-            <label style="font-size: 0.85rem; font-weight: 600;">Email Address</label>
-            <input type="email" id="login_email" required placeholder="admin@oneclicksolution.online">
+  <!-- APP SHELL -->
+  <div id="app_shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+        OneClick Studio
+      </div>
+      <nav id="sidebar_owner" class="sidebar-nav hidden">
+        <div class="nav-section">Overview</div>
+        <button class="nav-item" data-nav="owner_dashboard">Dashboard</button>
+        <div class="nav-section">Customers</div>
+        <button class="nav-item" data-nav="owner_companies">Companies</button>
+        <button class="nav-item" data-nav="owner_wizard">Add Company</button>
+        <div class="nav-section">Governance</div>
+        <button class="nav-item" data-nav="owner_audit">Audit Logs</button>
+      </nav>
+      <nav id="sidebar_admin" class="sidebar-nav hidden">
+        <div class="nav-section">Workspace</div>
+        <button class="nav-item active" data-nav="admin_workspace">Company Dashboard</button>
+      </nav>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div id="breadcrumbs" class="breadcrumbs"></div>
+        <div class="topbar-right">
+          <span id="tenant_switcher_wrap" class="hidden">
+            <select id="tenant_switcher" style="width:auto;padding:0.35rem 0.65rem;"></select>
+          </span>
+          <span id="user_badge" class="badge"></span>
+          <span id="user_name" style="font-size:0.875rem;font-weight:600;"></span>
+          <button id="btn_logout" class="btn btn-secondary btn-sm">Sign Out</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- OWNER: DASHBOARD -->
+        <section id="sec_owner_dashboard" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:1rem;">
+            <div>
+              <h1 style="font-size:1.5rem;font-weight:700;">Platform Overview</h1>
+              <p style="font-size:0.875rem;color:var(--text-muted);">Live tenant portfolio metrics from Cloudflare D1.</p>
+            </div>
+            <button id="btn_dash_add_company" class="btn btn-primary">+ Onboard New Company</button>
           </div>
-          <div class="form-group">
-            <label style="font-size: 0.85rem; font-weight: 600;">Password</label>
-            <input type="password" id="login_password" required placeholder="••••••••">
+          <div class="grid-4">
+            <div class="stat-card"><div class="stat-label">Total Companies</div><div id="kpi_total" class="stat-value">0</div></div>
+            <div class="stat-card"><div class="stat-label">Active Companies</div><div id="kpi_active" class="stat-value">0</div></div>
+            <div class="stat-card"><div class="stat-label">Trial / Draft</div><div id="kpi_trial" class="stat-value">0</div></div>
+            <div class="stat-card"><div class="stat-label">Purchased Employees</div><div id="kpi_seats" class="stat-value">0</div></div>
           </div>
-          <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 0.5rem;">Sign In</button>
-        </form>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
+              <h2 style="font-size:1.05rem;font-weight:600;">Recent Companies</h2>
+              <button id="btn_view_all_companies" class="btn btn-secondary btn-sm">View All</button>
+            </div>
+            <div id="dash_recent_table"></div>
+          </div>
+        </section>
+
+        <!-- OWNER: COMPANIES LIST -->
+        <section id="sec_owner_companies" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:1rem;">
+            <div>
+              <h1 style="font-size:1.5rem;font-weight:700;">Companies</h1>
+              <p style="font-size:0.875rem;color:var(--text-muted);">Customers &rarr; Companies &rarr; Manage tenants &amp; onboarding.</p>
+            </div>
+            <button id="btn_companies_add" class="btn btn-primary">+ Add Company</button>
+          </div>
+          <div class="card">
+            <div style="display:flex;gap:0.75rem;margin-bottom:1rem;flex-wrap:wrap;">
+              <input type="text" id="filter_q" placeholder="Search by company name, code, GSTIN, or email..." style="max-width:340px;">
+              <select id="filter_status" style="max-width:180px;">
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="trial">Trial</option>
+                <option value="pending_payment">Pending Activation</option>
+                <option value="suspended">Suspended</option>
+              </select>
+              <button id="btn_filter_apply" class="btn btn-secondary">Search</button>
+            </div>
+            <div id="companies_table_wrap" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- OWNER: 8-STEP ONBOARDING WIZARD -->
+        <section id="sec_owner_wizard" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:0.75rem;">
+            <div>
+              <h1 id="wizard_title" style="font-size:1.5rem;font-weight:700;">Add Company — Onboarding Wizard</h1>
+              <p style="font-size:0.85rem;color:var(--text-muted);">Configure legal identity, commercial pricing, limits, modules &amp; agreement.</p>
+            </div>
+            <button id="btn_wizard_cancel" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+
+          <div class="card">
+            <div id="wizard_stepper" class="stepper"></div>
+            <div id="wizard_body"></div>
+            <div id="wizard_footer" style="display:flex;justify-content:space-between;align-items:center;margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border);gap:0.75rem;flex-wrap:wrap;">
+              <button id="btn_wiz_prev" class="btn btn-secondary">Back</button>
+              <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+                <button id="btn_wiz_draft" class="btn btn-secondary">Save Draft</button>
+                <button id="btn_wiz_next" class="btn btn-primary">Next Step</button>
+                <button id="btn_wiz_submit" class="btn btn-primary hidden">Create Company</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- OWNER: COMPANY DETAILS VIEW -->
+        <section id="sec_owner_details" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:1rem;">
+            <div>
+              <h1 id="det_title" style="font-size:1.5rem;font-weight:700;">Company Details</h1>
+              <p id="det_subtitle" style="font-size:0.85rem;color:var(--text-muted);"></p>
+            </div>
+            <div style="display:flex;gap:0.65rem;">
+              <button id="btn_det_back" class="btn btn-secondary btn-sm">Back to Companies</button>
+              <button id="btn_det_edit" class="btn btn-primary btn-sm">Edit Configuration</button>
+            </div>
+          </div>
+          <div id="det_tabs" class="stepper"></div>
+          <div id="det_body" class="card"></div>
+        </section>
+
+        <!-- OWNER: AUDIT LOGS -->
+        <section id="sec_owner_audit" class="hidden">
+          <h1 style="font-size:1.5rem;font-weight:700;margin-bottom:1rem;">System Audit Logs</h1>
+          <div id="audit_table_wrap" class="card table-wrap"></div>
+        </section>
+
+        <!-- COMPANY ADMIN WORKSPACE -->
+        <section id="sec_admin_workspace" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;">
+            <div>
+              <h1 id="adm_tenant_name" style="font-size:1.5rem;font-weight:700;">Company Dashboard</h1>
+              <p id="adm_tenant_code" style="font-size:0.85rem;color:var(--text-muted);"></p>
+            </div>
+            <button id="btn_adm_add_member" class="btn btn-primary">+ Add Employee</button>
+          </div>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;margin-bottom:0.5rem;">
+              <strong>Employee Seat Quota</strong>
+              <span id="adm_quota_badge" style="font-weight:700;color:var(--primary);">0 / 0</span>
+            </div>
+            <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+              <div id="adm_quota_bar" style="height:100%;width:0%;background:var(--primary);"></div>
+            </div>
+          </div>
+          <div class="card">
+            <h2 style="font-size:1.05rem;font-weight:600;margin-bottom:0.75rem;">Organization Members</h2>
+            <div id="adm_members_table" class="table-wrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION MODAL -->
+  <div id="confirm_modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <h3 id="confirm_title" style="font-size:1.15rem;font-weight:700;margin-bottom:0.5rem;">Confirm Action</h3>
+      <p id="confirm_msg" style="font-size:0.9rem;color:var(--text-muted);margin-bottom:1.5rem;"></p>
+      <div style="display:flex;justify-content:flex-end;gap:0.65rem;">
+        <button id="btn_confirm_cancel" class="btn btn-secondary">Cancel</button>
+        <button id="btn_confirm_ok" class="btn btn-primary">Confirm &amp; Proceed</button>
       </div>
     </div>
+  </div>
 
-    <!-- PLATFORM OWNER DASHBOARD -->
-    <div id="view_owner" style="display: none;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-        <div>
-          <h1 style="font-size: 1.75rem; font-weight: 700;">Global Platform Overview</h1>
-          <p style="color: var(--text-muted); font-size: 0.9rem;">Manage companies, subscriptions, and platform tenants.</p>
+  <!-- ADD MEMBER MODAL (Company Admin) -->
+  <div id="member_modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <h3 style="font-size:1.15rem;font-weight:700;margin-bottom:1rem;">Add Organization Member</h3>
+      <form id="form_add_member">
+        <div class="form-group"><label class="form-label">Full Name</label><input type="text" id="m_name" required></div>
+        <div class="form-group"><label class="form-label">Email</label><input type="email" id="m_email" required></div>
+        <div class="form-group"><label class="form-label">Role</label>
+          <select id="m_role"><option value="employee">Employee</option><option value="hr_manager">HR Manager</option><option value="company_admin">Company Admin</option></select>
         </div>
-        <button class="btn btn-primary" onclick="openModal('modal_tenant')">+ Add Company</button>
-      </div>
-
-      <div class="grid-4" style="margin-bottom: 1.5rem;">
-        <div class="card" style="margin: 0;"><div class="stat-label">Total Companies</div><div id="stat_total_tenants" class="stat-val">0</div></div>
-        <div class="card" style="margin: 0;"><div class="stat-label">Active Companies</div><div id="stat_active_tenants" class="stat-val">0</div></div>
-        <div class="card" style="margin: 0;"><div class="stat-label">Purchased Seats</div><div id="stat_purchased_seats" class="stat-val">0</div></div>
-        <div class="card" style="margin: 0;"><div class="stat-label">Used Seats</div><div id="stat_used_seats" class="stat-val">0</div></div>
-      </div>
-
-      <div class="card">
-        <h2 style="font-size: 1.15rem; font-weight: 600;">Managed Companies</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>Company Name</th>
-              <th>Code</th>
-              <th>Contact</th>
-              <th>Employees (Used / Limit)</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="owner_tenants_table"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- COMPANY ADMIN WORKSPACE -->
-    <div id="view_admin" style="display: none;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-        <div>
-          <h1 id="tenant_name_header" style="font-size: 1.75rem; font-weight: 700;">Company Dashboard</h1>
-          <p id="tenant_code_header" style="color: var(--text-muted); font-size: 0.9rem;"></p>
-        </div>
-        <button class="btn btn-primary" onclick="openModal('modal_member')">+ Add Employee</button>
-      </div>
-
-      <!-- Quota Meter Card -->
-      <div class="card">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <h3 style="font-size: 1.1rem; font-weight: 600;">Employee Seat Quota</h3>
-          <span id="quota_count_badge" style="font-weight: 700; color: var(--primary);">0 / 0</span>
-        </div>
-        <div class="progress-bar">
-          <div id="quota_progress_fill" class="progress-fill" style="width: 0%;"></div>
-        </div>
-        <div style="display: flex; justify-content: space-between; margin-top: 0.5rem; font-size: 0.85rem; color: var(--text-muted);">
-          <span>Used: <strong id="quota_used">0</strong></span>
-          <span>Purchased Limit: <strong id="quota_limit">0</strong></span>
-          <span>Available: <strong id="quota_avail">0</strong></span>
-        </div>
-      </div>
-
-      <!-- Members Table -->
-      <div class="card">
-        <h2 style="font-size: 1.15rem; font-weight: 600;">Organization Members</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Email</th>
-              <th>Role</th>
-              <th>Department</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="admin_members_table"></tbody>
-        </table>
-      </div>
-    </div>
-  </main>
-
-  <!-- MODAL: ADD TENANT -->
-  <div id="modal_tenant" class="modal">
-    <div class="modal-content">
-      <h3 style="margin-bottom: 1rem; font-size: 1.25rem;">Onboard New Company</h3>
-      <form onsubmit="event.preventDefault(); submitCreateTenant();">
-        <div class="form-group"><label>Company Name</label><input type="text" id="t_name" required placeholder="e.g. Rachana Construction"></div>
-        <div class="form-group"><label>Company Code</label><input type="text" id="t_code" required placeholder="e.g. RCL" style="text-transform: uppercase;"></div>
-        <div class="form-group"><label>Contact Person</label><input type="text" id="t_person" required placeholder="e.g. Sujit Mule"></div>
-        <div class="form-group"><label>Contact Email (Primary Admin)</label><input type="email" id="t_email" required placeholder="admin@company.com"></div>
-        <div class="form-group"><label>Purchased Employee Limit</label><input type="number" id="t_limit" required value="50" min="1"></div>
-        <div style="display: flex; gap: 0.5rem; margin-top: 1.5rem;">
-          <button type="submit" class="btn btn-primary" style="flex: 1;">Create Company</button>
-          <button type="button" class="btn btn-secondary" onclick="closeModal('modal_tenant')">Cancel</button>
+        <div class="form-group"><label class="form-label">Department</label><input type="text" id="m_dept"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.65rem;margin-top:1.25rem;">
+          <button type="button" id="btn_member_cancel" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add Member</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- MODAL: ADD MEMBER -->
-  <div id="modal_member" class="modal">
-    <div class="modal-content">
-      <h3 style="margin-bottom: 1rem; font-size: 1.25rem;">Add Employee to Company</h3>
-      <form onsubmit="event.preventDefault(); submitAddMember();">
-        <div class="form-group"><label>Full Name</label><input type="text" id="m_name" required placeholder="e.g. Rahul Patil"></div>
-        <div class="form-group"><label>Email Address</label><input type="email" id="m_email" required placeholder="rahul@company.com"></div>
-        <div class="form-group"><label>Role</label>
-          <select id="m_role">
-            <option value="employee">Employee</option>
-            <option value="hr_manager">HR Manager</option>
-            <option value="accountant">Accountant</option>
-            <option value="company_admin">Company Admin</option>
-          </select>
-        </div>
-        <div class="form-group"><label>Department</label><input type="text" id="m_dept" placeholder="Engineering, Sales, etc."></div>
-        <div style="display: flex; gap: 0.5rem; margin-top: 1.5rem;">
-          <button type="submit" class="btn btn-primary" style="flex: 1;">Add Member</button>
-          <button type="button" class="btn btn-secondary" onclick="closeModal('modal_member')">Cancel</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <div id="toast" class="toast"></div>
-
-  <script>
-    let token = localStorage.getItem('saas_token') || '';
-    let currentUser = null;
-    let currentTenantId = localStorage.getItem('saas_tenant_id') || '';
-
-    function showToast(msg, isErr = false) {
-      const t = document.getElementById('toast');
-      t.textContent = msg;
-      t.style.background = isErr ? '#ef4444' : '#1e293b';
-      t.style.display = 'block';
-      setTimeout(() => t.style.display = 'none', 3500);
-    }
-
-    function openModal(id) { document.getElementById(id).style.display = 'flex'; }
-    function closeModal(id) { document.getElementById(id).style.display = 'none'; }
-
-    async function api(path, opts = {}) {
-      opts.headers = opts.headers || {};
-      if (token) opts.headers['Authorization'] = 'Bearer ' + token;
-      if (currentTenantId) opts.headers['X-Tenant-Context'] = currentTenantId;
-      opts.headers['Content-Type'] = 'application/json';
-
-      const res = await fetch(path, opts);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.message || data.error || 'Request failed');
-      return data;
-    }
-
-    async function init() {
-      if (!token) {
-        showView('view_login');
-        return;
-      }
-      try {
-        const me = await api('/api/v1/auth/me');
-        currentUser = me.user;
-        renderNav(me);
-        if (currentUser.isPlatformOwner) {
-          loadOwnerDashboard();
-        } else {
-          loadAdminDashboard();
-        }
-      } catch (e) {
-        logout();
-      }
-    }
-
-    function showView(viewId) {
-      ['view_login', 'view_owner', 'view_admin'].forEach(id => {
-        document.getElementById(id).style.display = (id === viewId) ? 'block' : 'none';
-      });
-      document.getElementById('user_nav').style.display = (viewId === 'view_login') ? 'none' : 'flex';
-    }
-
-    function renderNav(me) {
-      document.getElementById('user_display').textContent = me.user.fullName;
-      const badge = document.getElementById('user_badge');
-      if (me.user.isPlatformOwner) {
-        badge.textContent = 'Platform Owner';
-        badge.className = 'badge badge-owner';
-      } else {
-        badge.textContent = 'Company Member';
-        badge.className = 'badge badge-admin';
-      }
-
-      if (me.tenants && me.tenants.length > 1) {
-        const wrap = document.getElementById('tenant_switcher_wrap');
-        const sel = document.getElementById('tenant_switcher');
-        sel.innerHTML = me.tenants.map(t => `<option value="${t.tenantId}" ${t.tenantId === currentTenantId ? 'selected' : ''}>${t.companyName}</option>`).join('');
-        sel.onchange = (e) => {
-          currentTenantId = e.target.value;
-          localStorage.setItem('saas_tenant_id', currentTenantId);
-          loadAdminDashboard();
-        };
-        wrap.style.display = 'inline-block';
-      }
-    }
-
-    async function submitLogin() {
-      const email = document.getElementById('login_email').value;
-      const password = document.getElementById('login_password').value;
-      try {
-        const res = await api('/api/v1/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email, password })
-        });
-        token = res.token;
-        localStorage.setItem('saas_token', token);
-        if (res.memberships && res.memberships.length > 0) {
-          currentTenantId = res.memberships[0].tenantId;
-          localStorage.setItem('saas_tenant_id', currentTenantId);
-        }
-        showToast('Login successful!');
-        init();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function logout() {
-      try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch(e){}
-      token = '';
-      currentUser = null;
-      currentTenantId = '';
-      localStorage.removeItem('saas_token');
-      localStorage.removeItem('saas_tenant_id');
-      showView('view_login');
-    }
-
-    async function loadOwnerDashboard() {
-      showView('view_owner');
-      try {
-        const data = await api('/api/v1/owner/tenants');
-        document.getElementById('stat_total_tenants').textContent = data.tenants.length;
-        document.getElementById('stat_active_tenants').textContent = data.tenants.filter(t => t.status === 'active').length;
-        document.getElementById('stat_purchased_seats').textContent = data.tenants.reduce((acc, t) => acc + (t.purchased_employees || 0), 0);
-        document.getElementById('stat_used_seats').textContent = data.tenants.reduce((acc, t) => acc + (t.used_employees || 0), 0);
-
-        const tbody = document.getElementById('owner_tenants_table');
-        tbody.innerHTML = data.tenants.map(t => `
-          <tr>
-            <td><strong>${t.company_name}</strong></td>
-            <td><code>${t.company_code}</code></td>
-            <td>${t.contact_person} (${t.contact_email})</td>
-            <td><strong>${t.used_employees || 0}</strong> / ${t.purchased_employees || 0}</td>
-            <td><span class="badge badge-${t.status}">${t.status}</span></td>
-            <td>
-              <button class="btn btn-secondary btn-sm" onclick="toggleTenantStatus('${t.id}', '${t.status}')">
-                ${t.status === 'active' ? 'Suspend' : 'Activate'}
-              </button>
-            </td>
-          </tr>
-        `).join('');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function toggleTenantStatus(id, current) {
-      const next = current === 'active' ? 'suspended' : 'active';
-      try {
-        await api(`/api/v1/owner/tenants/${id}/status`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: next })
-        });
-        showToast(`Tenant status updated to ${next}.`);
-        loadOwnerDashboard();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function submitCreateTenant() {
-      const payload = {
-        companyName: document.getElementById('t_name').value,
-        companyCode: document.getElementById('t_code').value,
-        contactPerson: document.getElementById('t_person').value,
-        contactEmail: document.getElementById('t_email').value,
-        purchasedEmployees: parseInt(document.getElementById('t_limit').value, 10)
-      };
-      try {
-        await api('/api/v1/owner/tenants', { method: 'POST', body: JSON.stringify(payload) });
-        closeModal('modal_tenant');
-        showToast('Company created successfully!');
-        loadOwnerDashboard();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function loadAdminDashboard() {
-      showView('view_admin');
-      try {
-        const profile = await api('/api/v1/tenant/profile');
-        document.getElementById('tenant_name_header').textContent = profile.tenant.company_name;
-        document.getElementById('tenant_code_header').textContent = `Code: ${profile.tenant.company_code} • Status: ${profile.tenant.status.toUpperCase()}`;
-
-        const q = profile.quota;
-        const pct = q.purchased_employees > 0 ? Math.min(100, Math.round((q.used_employees / q.purchased_employees) * 100)) : 0;
-        document.getElementById('quota_count_badge').textContent = `${q.used_employees} / ${q.purchased_employees}`;
-        document.getElementById('quota_progress_fill').style.width = pct + '%';
-        document.getElementById('quota_progress_fill').style.background = pct >= 90 ? '#ef4444' : '#2563eb';
-        document.getElementById('quota_used').textContent = q.used_employees;
-        document.getElementById('quota_limit').textContent = q.purchased_employees;
-        document.getElementById('quota_avail').textContent = Math.max(0, q.purchased_employees - q.used_employees);
-
-        const members = await api('/api/v1/tenant/members');
-        const tbody = document.getElementById('admin_members_table');
-        tbody.innerHTML = members.members.map(m => `
-          <tr>
-            <td><strong>${m.full_name}</strong></td>
-            <td>${m.email}</td>
-            <td><span class="badge badge-admin">${m.role}</span></td>
-            <td>${m.department || '—'}</td>
-            <td><span class="badge badge-active">${m.status}</span></td>
-            <td>
-              ${m.is_primary_admin ? '<em style="color:var(--text-muted);font-size:0.8rem;">Primary Admin</em>' : `
-                <button class="btn btn-danger btn-sm" onclick="removeMember('${m.membership_id}')">Remove</button>
-              `}
-            </td>
-          </tr>
-        `).join('');
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function submitAddMember() {
-      const payload = {
-        fullName: document.getElementById('m_name').value,
-        email: document.getElementById('m_email').value,
-        role: document.getElementById('m_role').value,
-        department: document.getElementById('m_dept').value
-      };
-      try {
-        await api('/api/v1/tenant/members', { method: 'POST', body: JSON.stringify(payload) });
-        closeModal('modal_member');
-        showToast('Member added & seat quota reserved atomically!');
-        loadAdminDashboard();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function removeMember(id) {
-      if (!confirm('Are you sure you want to remove this member? Their seat quota will be released atomically.')) return;
-      try {
-        await api(`/api/v1/tenant/members/${id}`, { method: 'DELETE' });
-        showToast('Member removed & seat quota released.');
-        loadAdminDashboard();
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    init();
-  </script>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
 </body>
 </html>

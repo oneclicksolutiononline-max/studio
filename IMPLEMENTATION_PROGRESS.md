@@ -7,7 +7,7 @@
 | **Phase 0** | **Research, Architecture & Repository Setup** | **COMPLETED** ✅ | `ARCHITECTURE.md`, `DATABASE_SCHEMA.md`, `TENANT_SECURITY.md`, `HRMS_INTEGRATION.md`, `PHASE0_FINAL_REVIEW.md` |
 | **Phase 1** | **Foundation: Cloudflare Stack, D1 Migrations, Auth & RBAC** | **COMPLETED** ✅ | `migrations/0001_phase1_foundation.sql`, `src/index.js`, `test/run_all_tests.js` |
 | **Phase 1.1** | **Security Remediation & Runtime/D1 Verification** | **COMPLETED** ✅ | `SEC-01`..`SEC-04` fixed (`src/lib/cors.js`, `src/lib/jwt.js`, `src/lib/quota.js`), 22/22 Tests + Live `wrangler dev` + Local D1 Verified |
-| **Phase 2** | **Company Onboarding & Multi-Step Wizard** | Pending Approval ⏳ | Multi-step onboarding, R2 docs upload, custom commercial pricing, Admin invite |
+| **Phase 2** | **Company Onboarding & Multi-Step Wizard** | **COMPLETED** ✅ | `0002_phase2_company_onboarding.sql`, Integer Minor-Unit Pricing (`src/lib/pricing.js`), 8-Step Studio UI, 11/11 Phase 2 Tests + Live `wrangler dev` Verified |
 | **Phase 3** | **Company Admin Workspace & Unified Memberships** | Pending ⏳ | Company Admin dashboard, tenant user management, departments |
 | **Phase 4** | **Commercial Engine: Pricing, Invoicing, GST & Renewals** | Pending ⏳ | Immutable invoice snapshots, credit notes, payment idempotency, webhook logs |
 | **Phase 5** | **Seat Limit Enforcement & Additional Seat Request Workflow** | Pending ⏳ | Atomic conditional reservation, race condition prevention, approval flow |

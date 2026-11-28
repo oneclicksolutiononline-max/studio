@@ -9,8 +9,11 @@ const { handlePreflight, applyCorsHeaders, isOriginAllowed } = require('./lib/co
 
 const { handleLogin, handleLogout, handleMe } = require('./routes/auth');
 const {
+  handleGetOnboardingConfig,
   handleListTenants,
+  handleGetTenantById,
   handleCreateTenant,
+  handleUpdateTenant,
   handleUpdateTenantStatus,
   handleListAuditLogs
 } = require('./routes/owner');
@@ -118,12 +121,25 @@ async function handleRequest(req, env) {
         });
       }
 
+      if (path === '/api/v1/owner/onboarding/config' && method === 'GET') {
+        return await handleGetOnboardingConfig(req, env);
+      }
+
       if (path === '/api/v1/owner/tenants' && method === 'GET') {
         return await handleListTenants(req, env);
       }
 
       if (path === '/api/v1/owner/tenants' && method === 'POST') {
         return await handleCreateTenant(req, env, user);
+      }
+
+      const tenantDetailMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)$/);
+      if (tenantDetailMatch && method === 'GET') {
+        return await handleGetTenantById(req, env, tenantDetailMatch[1]);
+      }
+
+      if (tenantDetailMatch && method === 'PUT') {
+        return await handleUpdateTenant(req, env, user, tenantDetailMatch[1]);
       }
 
       const statusMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)\/status$/);

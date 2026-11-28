@@ -1,0 +1,762 @@
+// OneClick Studio — Phase 2 Frontend Application
+'use strict';
+
+const state = {
+  token: localStorage.getItem('saas_token') || '',
+  user: null,
+  currentTenantId: localStorage.getItem('saas_tenant_id') || '',
+  config: null,
+  tenants: [],
+  activeSection: 'owner_dashboard',
+  wizStep: 1,
+  editingTenantId: null,
+  wiz: null,
+  wizErrors: {},
+  detailTenant: null,
+  detailTab: 'info'
+};
+
+function esc(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function $(id) { return document.getElementById(id); }
+
+function toast(msg, isError = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.background = isError ? '#dc2626' : '#0f172a';
+  el.classList.remove('hidden');
+  setTimeout(() => el.classList.add('hidden'), 3800);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+  if (state.currentTenantId) headers['X-Tenant-Context'] = state.currentTenantId;
+
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.message || data.error || 'Request failed');
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function formatMoney(minor, currency = 'INR') {
+  const sym = (state.config && state.config.currencies.find(c => c.code === currency) || { symbol: '₹' }).symbol;
+  return `${sym} ${(Number(minor || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function defaultWizardData() {
+  const today = new Date().toISOString().slice(0, 10);
+  const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const products = (state.config ? state.config.products : []).map(p => ({
+    productKey: p.key,
+    isEnabled: p.key === 'oneclick_hrms',
+    config: {}
+  }));
+  const modules = [];
+  if (state.config) {
+    state.config.products.forEach(p => {
+      p.modules.forEach(m => {
+        modules.push({
+          productKey: p.key,
+          moduleKey: m.key,
+          isEnabled: p.key === 'oneclick_hrms' && m.defaultEnabled,
+          moduleLimit: null
+        });
+      });
+    });
+  }
+
+  return {
+    idempotencyKey: crypto.randomUUID(),
+    company: {
+      companyName: '', legalName: '', companyCode: '', industry: 'Construction & Infrastructure',
+      companyType: 'Private Limited (Pvt Ltd)', gstNumber: '', panNumber: '', cinNumber: '', udyamNumber: '',
+      registeredAddress: '', billingAddress: '', sameAsRegistered: true, city: '', state: 'Maharashtra',
+      pincode: '', country: 'India', contactPerson: '', contactDesignation: '', primaryEmail: '',
+      primaryMobile: '', alternateMobile: '', website: '', internalNotes: ''
+    },
+    commercial: {
+      currency: 'INR', employeeBillingMethod: 'per_employee',
+      purchasedEmployees: 50, billableEmployees: 50, perEmployeeRate: 100,
+      purchasedUsers: 10, billableUsers: 10, perUserRate: 0, adminExclusion: true,
+      monthlyBaseFee: 0, additionalCharges: 0, setupFee: 0,
+      discountType: 'none', discountValue: 0,
+      billingCycle: 'monthly', customCycleDays: 30,
+      subscriptionStartDate: today, renewalDate: nextMonth, billingStartDate: today,
+      gracePeriodDays: 7, paymentTerms: 'Net 15',
+      gstEnabled: true, gstRatePercent: 18, taxType: 'CGST_SGST'
+    },
+    limits: {
+      purchasedEmployees: 50, purchasedUsers: 10, billableEmployees: 50, billableUsers: 10,
+      adminExclusion: true, maxAdmins: 3, additionalSeatPolicy: 'approval_required',
+      seatRequestEnabled: true, storageLimitGb: 5
+    },
+    products,
+    modules,
+    subscription: {
+      subscriptionName: '', subscriptionType: 'custom', customPlanName: '',
+      startDate: today, renewalDate: nextMonth, billingCycle: 'monthly',
+      trialEnabled: false, trialStartDate: today, trialEndDate: nextMonth,
+      gracePeriodDays: 7, status: 'active'
+    },
+    adminContact: { fullName: '', email: '', mobile: '', designation: 'Company Admin' },
+    documents: {
+      agreementRequired: true, agreementStatus: 'pending', agreementDate: '',
+      contractStartDate: today, contractEndDate: '', categories: ['GST Certificate', 'PAN', 'Agreement'], notes: ''
+    }
+  };
+}
+
+// Integer Minor-Unit Client Preview (matches backend src/lib/pricing.js)
+function computePreviewBilling(c) {
+  const toMinor = v => Math.round((Number(v) || 0) * 100);
+  const empRate = toMinor(c.perEmployeeRate);
+  const usrRate = toMinor(c.perUserRate);
+  const baseFee = toMinor(c.monthlyBaseFee);
+  const addFee = toMinor(c.additionalCharges);
+  const empCharges = c.employeeBillingMethod === 'fixed_included' ? 0 : (Number(c.billableEmployees) || 0) * empRate;
+  const usrCharges = (Number(c.billableUsers) || 0) * usrRate;
+  const sub = empCharges + usrCharges + baseFee + addFee;
+
+  let disc = 0;
+  if (c.discountType === 'fixed') disc = Math.min(sub, toMinor(c.discountValue));
+  else if (c.discountType === 'percentage') disc = Math.round((sub * Math.min(10000, toMinor(c.discountValue))) / 10000);
+
+  const taxable = Math.max(0, sub - disc);
+  const gstBps = Math.min(10000, toMinor(c.gstRatePercent));
+  const gst = (c.gstEnabled && c.taxType !== 'EXEMPT') ? Math.round((taxable * gstBps) / 10000) : 0;
+  return { empCharges, usrCharges, baseFee, addFee, disc, taxable, gst, total: taxable + gst };
+}
+
+async function init() {
+  if (!state.token) {
+    $('view_login').classList.remove('hidden');
+    $('app_shell').classList.add('hidden');
+    return;
+  }
+  try {
+    const me = await api('/api/v1/auth/me');
+    state.user = me.user;
+    $('view_login').classList.add('hidden');
+    $('app_shell').classList.remove('hidden');
+    $('user_name').textContent = me.user.fullName;
+
+    if (me.user.isPlatformOwner) {
+      $('user_badge').textContent = 'Platform Owner';
+      $('user_badge').className = 'badge badge-owner';
+      $('sidebar_owner').classList.remove('hidden');
+      $('sidebar_admin').classList.add('hidden');
+      const cfg = await api('/api/v1/owner/onboarding/config');
+      state.config = cfg.config;
+      navigate('owner_dashboard');
+    } else {
+      $('user_badge').textContent = 'Company Workspace';
+      $('user_badge').className = 'badge badge-trial';
+      $('sidebar_owner').classList.add('hidden');
+      $('sidebar_admin').classList.remove('hidden');
+      if (me.tenants && me.tenants.length > 0 && !state.currentTenantId) {
+        state.currentTenantId = me.tenants[0].tenantId;
+        localStorage.setItem('saas_tenant_id', state.currentTenantId);
+      }
+      navigate('admin_workspace');
+    }
+  } catch (e) {
+    logout();
+  }
+}
+
+function navigate(sec) {
+  state.activeSection = sec;
+  ['owner_dashboard', 'owner_companies', 'owner_wizard', 'owner_details', 'owner_audit', 'admin_workspace'].forEach(s => {
+    $(`sec_${s}`).classList.toggle('hidden', s !== sec);
+  });
+  document.querySelectorAll('.nav-item').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.nav === sec);
+  });
+
+  const crumbs = {
+    owner_dashboard: 'Home / <strong>Dashboard</strong>',
+    owner_companies: 'Home / Customers / <strong>Companies</strong>',
+    owner_wizard: `Home / Customers / Companies / <strong>${state.editingTenantId ? 'Edit Company' : 'Add Company'}</strong>`,
+    owner_details: 'Home / Customers / Companies / <strong>Company Details</strong>',
+    owner_audit: 'Home / Governance / <strong>Audit Logs</strong>',
+    admin_workspace: 'Home / <strong>Company Dashboard</strong>'
+  };
+  $('breadcrumbs').innerHTML = crumbs[sec] || 'Home';
+
+  if (sec === 'owner_dashboard') loadOwnerDashboard();
+  if (sec === 'owner_companies') loadCompaniesList();
+  if (sec === 'owner_wizard') renderWizard();
+  if (sec === 'owner_audit') loadAuditLogs();
+  if (sec === 'admin_workspace') loadAdminWorkspace();
+}
+
+async function loadOwnerDashboard() {
+  try {
+    const res = await api('/api/v1/owner/tenants');
+    state.tenants = res.tenants || [];
+    $('kpi_total').textContent = state.tenants.length;
+    $('kpi_active').textContent = state.tenants.filter(t => t.status === 'active').length;
+    $('kpi_trial').textContent = state.tenants.filter(t => t.status === 'trial').length;
+    $('kpi_seats').textContent = state.tenants.reduce((a, t) => a + (t.purchased_employees || 0), 0);
+    renderTenantTable($('dash_recent_table'), state.tenants.slice(0, 6));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadCompaniesList() {
+  try {
+    const q = encodeURIComponent($('filter_q').value.trim());
+    const st = encodeURIComponent($('filter_status').value);
+    const res = await api(`/api/v1/owner/tenants?q=${q}&status=${st}`);
+    state.tenants = res.tenants || [];
+    renderTenantTable($('companies_table_wrap'), state.tenants);
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderTenantTable(container, rows) {
+  if (!rows.length) {
+    container.innerHTML = `<div style="text-align:center;padding:2.5rem;color:var(--text-muted);">
+      <p style="margin-bottom:0.75rem;">No companies found.</p>
+      <button class="btn btn-primary btn-sm" onclick="startNewOnboarding()">+ Add First Company</button>
+    </div>`;
+    return;
+  }
+  container.innerHTML = `<table>
+    <thead><tr>
+      <th>Company</th><th>Code</th><th>Industry / City</th><th>Limits (Used / Limit)</th><th>Est. Recurring</th><th>Admin Status</th><th>Status</th><th>Action</th>
+    </tr></thead>
+    <tbody>${rows.map(t => `<tr>
+      <td><strong>${esc(t.company_name)}</strong><div style="font-size:0.75rem;color:var(--text-muted);">${esc(t.gst_number || 'No GSTIN')}</div></td>
+      <td><code>${esc(t.company_code)}</code></td>
+      <td>${esc(t.industry || '—')}<div style="font-size:0.75rem;color:var(--text-muted);">${esc(t.city || '')}</div></td>
+      <td>${t.used_employees || 0} / <strong>${t.purchased_employees || 0}</strong> emp</td>
+      <td>${formatMoney(t.estimated_total_recurring_minor || 0, t.currency || 'INR')} <span style="font-size:0.72rem;color:var(--text-muted);">/${esc(t.billing_cycle || 'mo')}</span></td>
+      <td><span class="badge badge-draft">${esc(t.admin_invitation_status || 'pending_phase_3')}</span></td>
+      <td><span class="badge badge-${esc(t.status)}">${esc(t.status)}</span></td>
+      <td><button class="btn btn-secondary btn-sm" data-view-id="${esc(t.id)}">Manage</button></td>
+    </tr>`).join('')}</tbody>
+  </table>`;
+  container.querySelectorAll('[data-view-id]').forEach(b => {
+    b.onclick = () => openTenantDetails(b.dataset.viewId);
+  });
+}
+
+window.startNewOnboarding = function() {
+  state.editingTenantId = null;
+  state.wiz = defaultWizardData();
+  state.wizStep = 1;
+  state.wizErrors = {};
+  $('wizard_title').textContent = 'Add Company — Onboarding Wizard';
+  navigate('owner_wizard');
+};
+
+const WIZ_STEPS = [
+  'Company Info', 'Commercial', 'Limits', 'Products & Modules',
+  'Subscription', 'Admin Contact', 'Agreements', 'Review'
+];
+
+function renderWizard() {
+  if (!state.wiz) state.wiz = defaultWizardData();
+  $('wizard_stepper').innerHTML = WIZ_STEPS.map((label, i) => {
+    const n = i + 1;
+    const cls = n === state.wizStep ? 'active' : (n < state.wizStep ? 'done' : '');
+    return `<button type="button" class="step-btn ${cls}" data-step="${n}"><span class="step-num">${n}</span>${label}</button>`;
+  }).join('');
+
+  $('wizard_stepper').querySelectorAll('.step-btn').forEach(b => {
+    b.onclick = () => {
+      syncWizardDomToState();
+      state.wizStep = Number(b.dataset.step);
+      renderWizard();
+    };
+  });
+
+  $('btn_wiz_prev').disabled = state.wizStep === 1;
+  $('btn_wiz_next').classList.toggle('hidden', state.wizStep === 8);
+  $('btn_wiz_submit').classList.toggle('hidden', state.wizStep !== 8);
+  $('btn_wiz_submit').textContent = state.editingTenantId ? 'Save Changes' : 'Create Company';
+
+  const body = $('wizard_body');
+  const w = state.wiz;
+  const errHtml = k => state.wizErrors[k] ? `<div class="field-error">${esc(state.wizErrors[k])}</div>` : '';
+
+  if (state.wizStep === 1) {
+    const c = w.company;
+    body.innerHTML = `<div class="grid-2">
+      <div class="form-group"><label class="form-label">Company Name <span class="req">*</span></label><input id="w_c_name" type="text" value="${esc(c.companyName)}">${errHtml('companyName')}</div>
+      <div class="form-group"><label class="form-label">Legal Company Name</label><input id="w_c_legal" type="text" value="${esc(c.legalName)}"></div>
+      <div class="form-group"><label class="form-label">Company Code <span class="req">*</span></label><input id="w_c_code" type="text" value="${esc(c.companyCode)}" style="text-transform:uppercase;" placeholder="e.g. RCL">${errHtml('companyCode')}</div>
+      <div class="form-group"><label class="form-label">Company Type</label><select id="w_c_type">${state.config.companyTypes.map(t => `<option ${c.companyType===t?'selected':''}>${esc(t)}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">Industry</label><select id="w_c_ind">${state.config.industries.map(t => `<option ${c.industry===t?'selected':''}>${esc(t)}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">GSTIN (Optional)</label><input id="w_c_gst" type="text" value="${esc(c.gstNumber)}" style="text-transform:uppercase;" placeholder="27AABCU9603R1ZM">${errHtml('gstNumber')}</div>
+      <div class="form-group"><label class="form-label">PAN (Optional)</label><input id="w_c_pan" type="text" value="${esc(c.panNumber)}" style="text-transform:uppercase;" placeholder="AABCU9603R">${errHtml('panNumber')}</div>
+      <div class="form-group"><label class="form-label">CIN (Optional)</label><input id="w_c_cin" type="text" value="${esc(c.cinNumber)}" style="text-transform:uppercase;">${errHtml('cinNumber')}</div>
+      <div class="form-group"><label class="form-label">Udyam Number (Optional)</label><input id="w_c_udyam" type="text" value="${esc(c.udyamNumber)}"></div>
+      <div class="form-group"><label class="form-label">Website</label><input id="w_c_web" type="text" value="${esc(c.website)}" placeholder="https://example.com"></div>
+      <div class="form-group"><label class="form-label">Contact Person <span class="req">*</span></label><input id="w_c_person" type="text" value="${esc(c.contactPerson)}">${errHtml('contactPerson')}</div>
+      <div class="form-group"><label class="form-label">Contact Designation</label><input id="w_c_desig" type="text" value="${esc(c.contactDesignation)}"></div>
+      <div class="form-group"><label class="form-label">Primary Email <span class="req">*</span></label><input id="w_c_email" type="email" value="${esc(c.primaryEmail)}">${errHtml('primaryEmail')}</div>
+      <div class="form-group"><label class="form-label">Primary Mobile <span class="req">*</span></label><input id="w_c_mobile" type="text" value="${esc(c.primaryMobile)}" placeholder="9876543210">${errHtml('primaryMobile')}</div>
+      <div class="form-group"><label class="form-label">City <span class="req">*</span></label><input id="w_c_city" type="text" value="${esc(c.city)}">${errHtml('city')}</div>
+      <div class="form-group"><label class="form-label">State <span class="req">*</span></label><select id="w_c_state">${state.config.indianStates.map(s => `<option ${c.state===s?'selected':''}>${esc(s)}</option>`).join('')}</select></div>
+      <div class="form-group"><label class="form-label">PIN Code <span class="req">*</span></label><input id="w_c_pin" type="text" value="${esc(c.pincode)}">${errHtml('pincode')}</div>
+      <div class="form-group"><label class="form-label">Country</label><input id="w_c_country" type="text" value="${esc(c.country)}"></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-group"><label class="form-label">Registered Address</label><textarea id="w_c_raddr" rows="2">${esc(c.registeredAddress)}</textarea></div>
+      <div class="form-group"><label class="form-label">Billing Address</label><textarea id="w_c_baddr" rows="2">${esc(c.billingAddress)}</textarea></div>
+    </div>
+    <div class="form-group"><label class="form-label">Internal Notes</label><textarea id="w_c_notes" rows="2">${esc(c.internalNotes)}</textarea></div>`;
+  } else if (state.wizStep === 2) {
+    const cm = w.commercial;
+    const calc = computePreviewBilling(cm);
+    body.innerHTML = `<div class="grid-2">
+      <div>
+        <div class="grid-2">
+          <div class="form-group"><label class="form-label">Currency</label><select id="w_cm_cur">${state.config.currencies.map(x => `<option value="${x.code}" ${cm.currency===x.code?'selected':''}>${x.code} (${x.symbol})</option>`).join('')}</select></div>
+          <div class="form-group"><label class="form-label">Billing Cycle</label><select id="w_cm_cycle">${state.config.billingCycles.map(x => `<option value="${x.key}" ${cm.billingCycle===x.key?'selected':''}>${x.label}</option>`).join('')}</select></div>
+          <div class="form-group"><label class="form-label">Billable Employees</label><input id="w_cm_bemp" type="number" min="0" value="${cm.billableEmployees}"></div>
+          <div class="form-group"><label class="form-label">Per Employee Rate</label><input id="w_cm_erate" type="number" min="0" step="0.01" value="${cm.perEmployeeRate}"></div>
+          <div class="form-group"><label class="form-label">Billable Login Users</label><input id="w_cm_busr" type="number" min="0" value="${cm.billableUsers}"></div>
+          <div class="form-group"><label class="form-label">Per User Rate</label><input id="w_cm_urate" type="number" min="0" step="0.01" value="${cm.perUserRate}"></div>
+          <div class="form-group"><label class="form-label">Monthly Base Fee</label><input id="w_cm_base" type="number" min="0" step="0.01" value="${cm.monthlyBaseFee}"></div>
+          <div class="form-group"><label class="form-label">Additional Charges</label><input id="w_cm_add" type="number" min="0" step="0.01" value="${cm.additionalCharges}"></div>
+          <div class="form-group"><label class="form-label">Discount Type</label><select id="w_cm_dtype"><option value="none" ${cm.discountType==='none'?'selected':''}>None</option><option value="fixed" ${cm.discountType==='fixed'?'selected':''}>Fixed Amount</option><option value="percentage" ${cm.discountType==='percentage'?'selected':''}>Percentage (%)</option></select></div>
+          <div class="form-group"><label class="form-label">Discount Value</label><input id="w_cm_dval" type="number" min="0" step="0.01" value="${cm.discountValue}"></div>
+          <div class="form-group"><label class="form-label">Tax Type</label><select id="w_cm_ttype"><option value="CGST_SGST" ${cm.taxType==='CGST_SGST'?'selected':''}>CGST + SGST</option><option value="IGST" ${cm.taxType==='IGST'?'selected':''}>IGST</option><option value="EXEMPT" ${cm.taxType==='EXEMPT'?'selected':''}>Tax Exempt</option></select></div>
+          <div class="form-group"><label class="form-label">GST Rate (%)</label><input id="w_cm_gst" type="number" min="0" max="100" step="0.01" value="${cm.gstRatePercent}"></div>
+        </div>
+      </div>
+      <div class="billing-box">
+        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.75rem;">Estimated Recurring Amount</h3>
+        <div class="notice notice-info" style="font-size:0.78rem;">Phase 2 stores tenant-specific commercial pricing only. No invoice or payment is generated yet.</div>
+        <div class="billing-row"><span>Employee Charges</span><strong id="pv_emp">${formatMoney(calc.empCharges, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Login User Charges</span><strong id="pv_usr">${formatMoney(calc.usrCharges, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Monthly Base Fee</span><strong id="pv_base">${formatMoney(calc.baseFee, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Additional Charges</span><strong id="pv_add">${formatMoney(calc.addFee, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Discount</span><strong id="pv_disc">- ${formatMoney(calc.disc, cm.currency)}</strong></div>
+        <div class="billing-row"><span>Taxable Amount</span><strong id="pv_taxable">${formatMoney(calc.taxable, cm.currency)}</strong></div>
+        <div class="billing-row"><span>GST</span><strong id="pv_gst">${formatMoney(calc.gst, cm.currency)}</strong></div>
+        <div class="billing-row billing-total"><span>Estimated Recurring Total</span><span id="pv_total">${formatMoney(calc.total, cm.currency)}</span></div>
+      </div>
+    </div>`;
+    ['w_cm_cur','w_cm_bemp','w_cm_erate','w_cm_busr','w_cm_urate','w_cm_base','w_cm_add','w_cm_dtype','w_cm_dval','w_cm_ttype','w_cm_gst'].forEach(id => {
+      $(id).oninput = () => {
+        syncWizardDomToState();
+        const c2 = computePreviewBilling(state.wiz.commercial);
+        const cur = state.wiz.commercial.currency;
+        $('pv_emp').textContent = formatMoney(c2.empCharges, cur);
+        $('pv_usr').textContent = formatMoney(c2.usrCharges, cur);
+        $('pv_base').textContent = formatMoney(c2.baseFee, cur);
+        $('pv_add').textContent = formatMoney(c2.addFee, cur);
+        $('pv_disc').textContent = `- ${formatMoney(c2.disc, cur)}`;
+        $('pv_taxable').textContent = formatMoney(c2.taxable, cur);
+        $('pv_gst').textContent = formatMoney(c2.gst, cur);
+        $('pv_total').textContent = formatMoney(c2.total, cur);
+      };
+    });
+  } else if (state.wizStep === 3) {
+    const l = w.limits;
+    body.innerHTML = `<div class="grid-3" style="margin-bottom:1.25rem;">
+      <div class="stat-card"><div class="stat-label">Employees Preview</div><div class="stat-value">0 / ${l.purchasedEmployees}</div></div>
+      <div class="stat-card"><div class="stat-label">Login Users Preview</div><div class="stat-value">0 / ${l.purchasedUsers}</div></div>
+      <div class="stat-card"><div class="stat-label">Billable Seats</div><div class="stat-value">${l.billableEmployees} Emp / ${l.billableUsers} Usr</div></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-group"><label class="form-label">Purchased Employee Limit</label><input id="w_l_pemp" type="number" min="1" value="${l.purchasedEmployees}">${errHtml('purchasedEmployees')}</div>
+      <div class="form-group"><label class="form-label">Purchased Login User Limit</label><input id="w_l_pusr" type="number" min="1" value="${l.purchasedUsers}">${errHtml('purchasedUsers')}</div>
+      <div class="form-group"><label class="form-label">Maximum Admins</label><input id="w_l_maxadm" type="number" min="1" value="${l.maxAdmins}"></div>
+      <div class="form-group"><label class="form-label">Storage Limit (GB)</label><input id="w_l_stor" type="number" min="1" value="${l.storageLimitGb}"></div>
+      <div class="form-group"><label class="form-label">Additional Seat Policy</label><select id="w_l_pol"><option value="approval_required" ${l.additionalSeatPolicy==='approval_required'?'selected':''}>Approval Required</option><option value="hard_block" ${l.additionalSeatPolicy==='hard_block'?'selected':''}>Hard Block</option></select></div>
+    </div>
+    <label class="checkbox-row"><input id="w_l_excl" type="checkbox" ${l.adminExclusion?'checked':''}> Exclude Company Admin from Billable Employee Limit</label>`;
+  } else if (state.wizStep === 4) {
+    body.innerHTML = `<div class="notice notice-info">Disabling any module preserves existing tenant operational data safely.</div>
+    <div class="grid-2">${state.config.products.map(p => {
+      const pState = w.products.find(x => x.productKey === p.key) || { isEnabled: false };
+      const mods = p.modules.map(m => {
+        const mState = w.modules.find(x => x.productKey === p.key && x.moduleKey === m.key) || { isEnabled: false };
+        return `<label class="checkbox-row" style="margin:0.4rem 0 0.4rem 1.25rem;">
+          <input type="checkbox" class="w_mod_chk" data-p="${p.key}" data-m="${m.key}" ${mState.isEnabled?'checked':''}> ${esc(m.name)}
+        </label>`;
+      }).join('');
+      return `<div class="card" style="margin:0;">
+        <label class="checkbox-row" style="font-weight:700;font-size:1rem;">
+          <input type="checkbox" class="w_prod_chk" data-p="${p.key}" ${pState.isEnabled?'checked':''}> ${esc(p.name)}
+        </label>
+        <p style="font-size:0.78rem;color:var(--text-muted);margin:0.25rem 0 0.65rem;">${esc(p.description)}</p>
+        ${mods}
+      </div>`;
+    }).join('')}</div>`;
+  } else if (state.wizStep === 5) {
+    const s = w.subscription;
+    body.innerHTML = `<div class="grid-2">
+      <div class="form-group"><label class="form-label">Subscription Name</label><input id="w_s_name" type="text" value="${esc(s.subscriptionName || (w.company.companyName ? w.company.companyName + ' Subscription' : ''))}"></div>
+      <div class="form-group"><label class="form-label">Subscription Type</label><select id="w_s_type"><option value="custom" ${s.subscriptionType==='custom'?'selected':''}>Custom Contract</option><option value="standard" ${s.subscriptionType==='standard'?'selected':''}>Standard</option><option value="enterprise" ${s.subscriptionType==='enterprise'?'selected':''}>Enterprise</option></select></div>
+      <div class="form-group"><label class="form-label">Start Date</label><input id="w_s_start" type="date" value="${esc(s.startDate)}"></div>
+      <div class="form-group"><label class="form-label">Renewal Date</label><input id="w_s_ren" type="date" value="${esc(s.renewalDate)}"></div>
+      <div class="form-group"><label class="form-label">Grace Period (Days)</label><input id="w_s_grace" type="number" min="0" value="${s.gracePeriodDays}"></div>
+      <div class="form-group"><label class="form-label">Initial Status</label><select id="w_s_status">
+        <option value="active" ${s.status==='active'?'selected':''}>Active</option>
+        <option value="trial" ${s.status==='trial'?'selected':''}>Trial</option>
+        <option value="pending_activation" ${s.status==='pending_activation'?'selected':''}>Pending Activation</option>
+        <option value="draft" ${s.status==='draft'?'selected':''}>Draft</option>
+      </select></div>
+    </div>`;
+  } else if (state.wizStep === 6) {
+    const a = w.adminContact;
+    body.innerHTML = `<div class="notice notice-warn"><strong>Company Admin Invitation — Pending Phase 3</strong><br>Phase 2 captures contact details only. No permanent password is generated and no invitation email is sent yet.</div>
+    <div class="grid-2">
+      <div class="form-group"><label class="form-label">Admin Full Name <span class="req">*</span></label><input id="w_a_name" type="text" value="${esc(a.fullName || w.company.contactPerson)}">${errHtml('adminFullName')}</div>
+      <div class="form-group"><label class="form-label">Admin Email <span class="req">*</span></label><input id="w_a_email" type="email" value="${esc(a.email || w.company.primaryEmail)}">${errHtml('adminEmail')}</div>
+      <div class="form-group"><label class="form-label">Admin Mobile <span class="req">*</span></label><input id="w_a_mobile" type="text" value="${esc(a.mobile || w.company.primaryMobile)}">${errHtml('adminMobile')}</div>
+      <div class="form-group"><label class="form-label">Designation</label><input id="w_a_desig" type="text" value="${esc(a.designation)}"></div>
+    </div>`;
+  } else if (state.wizStep === 7) {
+    const d = w.documents;
+    body.innerHTML = `<div class="notice notice-info">Secure R2 Document Upload will be enabled in a dedicated phase. Metadata and expected document categories are configured here.</div>
+    <div class="grid-2">
+      <div class="form-group"><label class="form-label">Agreement Status</label><select id="w_d_stat"><option value="pending" ${d.agreementStatus==='pending'?'selected':''}>Pending</option><option value="signed" ${d.agreementStatus==='signed'?'selected':''}>Signed</option><option value="verified" ${d.agreementStatus==='verified'?'selected':''}>Verified</option><option value="not_required" ${d.agreementStatus==='not_required'?'selected':''}>Not Required</option></select></div>
+      <div class="form-group"><label class="form-label">Contract Start Date</label><input id="w_d_start" type="date" value="${esc(d.contractStartDate)}"></div>
+      <div class="form-group"><label class="form-label">Contract End Date</label><input id="w_d_end" type="date" value="${esc(d.contractEndDate)}"></div>
+      <div class="form-group"><label class="form-label">Document Notes</label><input id="w_d_notes" type="text" value="${esc(d.notes)}"></div>
+    </div>
+    <div class="form-group"><label class="form-label">Required Document Categories</label>
+      <div style="display:flex;flex-wrap:wrap;gap:0.85rem;margin-top:0.5rem;">
+        ${state.config.documentCategories.map(cat => `<label class="checkbox-row"><input type="checkbox" class="w_doc_cat" value="${esc(cat)}" ${d.categories.includes(cat)?'checked':''}> ${esc(cat)}</label>`).join('')}
+      </div>
+    </div>`;
+  } else if (state.wizStep === 8) {
+    const calc = computePreviewBilling(w.commercial);
+    const enabledProds = w.products.filter(p => p.isEnabled).map(p => p.productKey).join(', ') || 'None';
+    body.innerHTML = `<div class="grid-2">
+      <div class="billing-box">
+        <h3 style="font-size:0.95rem;font-weight:700;margin-bottom:0.5rem;">1. Company &amp; Admin Contact</h3>
+        <p style="font-size:0.85rem;"><strong>${esc(w.company.companyName)}</strong> (${esc(w.company.companyCode)})<br>${esc(w.company.city)}, ${esc(w.company.state)} - ${esc(w.company.pincode)}<br>GSTIN: ${esc(w.company.gstNumber || 'N/A')} | PAN: ${esc(w.company.panNumber || 'N/A')}</p>
+        <p style="font-size:0.85rem;margin-top:0.5rem;"><strong>Admin Contact (Pending Phase 3):</strong> ${esc(w.adminContact.fullName || w.company.contactPerson)} (${esc(w.adminContact.email || w.company.primaryEmail)})</p>
+        <h3 style="font-size:0.95rem;font-weight:700;margin:1rem 0 0.4rem;">2. Limits &amp; Modules</h3>
+        <p style="font-size:0.85rem;">Employees: <strong>${w.limits.purchasedEmployees}</strong> | Users: <strong>${w.limits.purchasedUsers}</strong><br>Products: ${esc(enabledProds)}<br>Agreement: ${esc(w.documents.agreementStatus)}</p>
+      </div>
+      <div class="billing-box">
+        <h3 style="font-size:0.95rem;font-weight:700;margin-bottom:0.5rem;">3. Estimated Commercials</h3>
+        <div class="billing-row"><span>Billing Cycle</span><strong>${esc(w.commercial.billingCycle)}</strong></div>
+        <div class="billing-row"><span>Taxable Subtotal</span><strong>${formatMoney(calc.taxable, w.commercial.currency)}</strong></div>
+        <div class="billing-row"><span>GST (${w.commercial.gstRatePercent}%)</span><strong>${formatMoney(calc.gst, w.commercial.currency)}</strong></div>
+        <div class="billing-row billing-total"><span>Estimated Recurring Total</span><span>${formatMoney(calc.total, w.commercial.currency)}</span></div>
+      </div>
+    </div>`;
+  }
+}
+
+function syncWizardDomToState() {
+  const w = state.wiz;
+  if (state.wizStep === 1 && $('w_c_name')) {
+    w.company.companyName = $('w_c_name').value;
+    w.company.legalName = $('w_c_legal').value;
+    w.company.companyCode = $('w_c_code').value.toUpperCase();
+    w.company.companyType = $('w_c_type').value;
+    w.company.industry = $('w_c_ind').value;
+    w.company.gstNumber = $('w_c_gst').value.toUpperCase();
+    w.company.panNumber = $('w_c_pan').value.toUpperCase();
+    w.company.cinNumber = $('w_c_cin').value.toUpperCase();
+    w.company.udyamNumber = $('w_c_udyam').value.toUpperCase();
+    w.company.website = $('w_c_web').value;
+    w.company.contactPerson = $('w_c_person').value;
+    w.company.contactDesignation = $('w_c_desig').value;
+    w.company.primaryEmail = $('w_c_email').value;
+    w.company.primaryMobile = $('w_c_mobile').value;
+    w.company.city = $('w_c_city').value;
+    w.company.state = $('w_c_state').value;
+    w.company.pincode = $('w_c_pin').value;
+    w.company.country = $('w_c_country').value;
+    w.company.registeredAddress = $('w_c_raddr').value;
+    w.company.billingAddress = $('w_c_baddr').value;
+    w.company.internalNotes = $('w_c_notes').value;
+  } else if (state.wizStep === 2 && $('w_cm_cur')) {
+    w.commercial.currency = $('w_cm_cur').value;
+    w.commercial.billingCycle = $('w_cm_cycle').value;
+    w.commercial.billableEmployees = Number($('w_cm_bemp').value);
+    w.commercial.perEmployeeRate = Number($('w_cm_erate').value);
+    w.commercial.billableUsers = Number($('w_cm_busr').value);
+    w.commercial.perUserRate = Number($('w_cm_urate').value);
+    w.commercial.monthlyBaseFee = Number($('w_cm_base').value);
+    w.commercial.additionalCharges = Number($('w_cm_add').value);
+    w.commercial.discountType = $('w_cm_dtype').value;
+    w.commercial.discountValue = Number($('w_cm_dval').value);
+    w.commercial.taxType = $('w_cm_ttype').value;
+    w.commercial.gstRatePercent = Number($('w_cm_gst').value);
+    w.limits.billableEmployees = w.commercial.billableEmployees;
+    w.limits.billableUsers = w.commercial.billableUsers;
+  } else if (state.wizStep === 3 && $('w_l_pemp')) {
+    w.limits.purchasedEmployees = Number($('w_l_pemp').value);
+    w.limits.purchasedUsers = Number($('w_l_pusr').value);
+    w.limits.maxAdmins = Number($('w_l_maxadm').value);
+    w.limits.storageLimitGb = Number($('w_l_stor').value);
+    w.limits.additionalSeatPolicy = $('w_l_pol').value;
+    w.limits.adminExclusion = $('w_l_excl').checked;
+  } else if (state.wizStep === 4) {
+    document.querySelectorAll('.w_prod_chk').forEach(el => {
+      const p = w.products.find(x => x.productKey === el.dataset.p);
+      if (p) p.isEnabled = el.checked;
+    });
+    document.querySelectorAll('.w_mod_chk').forEach(el => {
+      const m = w.modules.find(x => x.productKey === el.dataset.p && x.moduleKey === el.dataset.m);
+      if (m) m.isEnabled = el.checked;
+    });
+  } else if (state.wizStep === 5 && $('w_s_name')) {
+    w.subscription.subscriptionName = $('w_s_name').value;
+    w.subscription.subscriptionType = $('w_s_type').value;
+    w.subscription.startDate = $('w_s_start').value;
+    w.subscription.renewalDate = $('w_s_ren').value;
+    w.subscription.gracePeriodDays = Number($('w_s_grace').value);
+    w.subscription.status = $('w_s_status').value;
+  } else if (state.wizStep === 6 && $('w_a_name')) {
+    w.adminContact.fullName = $('w_a_name').value;
+    w.adminContact.email = $('w_a_email').value;
+    w.adminContact.mobile = $('w_a_mobile').value;
+    w.adminContact.designation = $('w_a_desig').value;
+  } else if (state.wizStep === 7 && $('w_d_stat')) {
+    w.documents.agreementStatus = $('w_d_stat').value;
+    w.documents.contractStartDate = $('w_d_start').value;
+    w.documents.contractEndDate = $('w_d_end').value;
+    w.documents.notes = $('w_d_notes').value;
+    w.documents.categories = Array.from(document.querySelectorAll('.w_doc_cat:checked')).map(x => x.value);
+  }
+}
+
+async function submitOnboarding(isDraft = false) {
+  syncWizardDomToState();
+  const payload = Object.assign({}, state.wiz, { onboardingState: isDraft ? 'draft' : 'completed' });
+  try {
+    state.wizErrors = {};
+    if (state.editingTenantId) {
+      await api(`/api/v1/owner/tenants/${state.editingTenantId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      toast('Company updated successfully!');
+      openTenantDetails(state.editingTenantId);
+    } else {
+      const res = await api('/api/v1/owner/tenants', {
+        method: 'POST',
+        headers: { 'X-Idempotency-Key': state.wiz.idempotencyKey },
+        body: JSON.stringify(payload)
+      });
+      toast(res.message);
+      openTenantDetails(res.tenant.id);
+    }
+  } catch (err) {
+    if (err.data && err.data.errors) {
+      state.wizErrors = err.data.errors;
+      state.wizStep = 1;
+      renderWizard();
+    }
+    toast(err.message, true);
+  }
+}
+
+async function openTenantDetails(tenantId) {
+  try {
+    const res = await api(`/api/v1/owner/tenants/${tenantId}`);
+    state.detailTenant = res;
+    state.detailTab = 'info';
+    $('det_title').textContent = res.tenant.company_name;
+    $('det_subtitle').textContent = `Code: ${res.tenant.company_code} • Status: ${res.tenant.status.toUpperCase()} • Onboarding: ${res.tenant.onboarding_status.toUpperCase()}`;
+    navigate('owner_details');
+    renderDetailsTabs();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderDetailsTabs() {
+  const tabs = [
+    ['info', 'Company Info'], ['commercial', 'Commercials'], ['limits', 'Limits'],
+    ['modules', 'Products & Modules'], ['subscription', 'Subscription'],
+    ['admin', 'Admin Contact'], ['audit', 'Agreements & Audit']
+  ];
+  $('det_tabs').innerHTML = tabs.map(([k, lbl]) =>
+    `<button class="step-btn ${state.detailTab === k ? 'active' : ''}" data-dtab="${k}">${lbl}</button>`
+  ).join('');
+  $('det_tabs').querySelectorAll('[data-dtab]').forEach(b => {
+    b.onclick = () => { state.detailTab = b.dataset.dtab; renderDetailsTabs(); };
+  });
+
+  const d = state.detailTenant;
+  const body = $('det_body');
+  if (state.detailTab === 'info') {
+    const t = d.tenant;
+    body.innerHTML = `<div class="grid-2">
+      <div><strong>Legal Name:</strong> ${esc(t.legal_name)}<br><strong>GSTIN:</strong> ${esc(t.gst_number || '—')}<br><strong>PAN:</strong> ${esc(t.pan_number || '—')}<br><strong>Industry:</strong> ${esc(t.industry || '—')}</div>
+      <div><strong>Address:</strong> ${esc(t.address_line1 || '')}, ${esc(t.city || '')}, ${esc(t.state || '')} - ${esc(t.pincode || '')}<br><strong>Contact:</strong> ${esc(t.contact_person)} (${esc(t.contact_email)}, ${esc(t.contact_phone)})</div>
+    </div>`;
+  } else if (state.detailTab === 'commercial') {
+    const c = d.commercial || {};
+    body.innerHTML = `<div class="billing-box">
+      <div class="billing-row"><span>Currency &amp; Cycle</span><strong>${esc(c.currency)} / ${esc(c.billing_cycle)}</strong></div>
+      <div class="billing-row"><span>Per Employee Rate</span><strong>${formatMoney(c.per_employee_rate_minor, c.currency)}</strong></div>
+      <div class="billing-row"><span>Taxable Amount</span><strong>${formatMoney(c.estimated_taxable_amount_minor, c.currency)}</strong></div>
+      <div class="billing-row"><span>GST</span><strong>${formatMoney(c.estimated_gst_amount_minor, c.currency)}</strong></div>
+      <div class="billing-row billing-total"><span>Estimated Recurring Amount</span><span>${formatMoney(c.estimated_total_recurring_minor, c.currency)}</span></div>
+    </div>`;
+  } else if (state.detailTab === 'limits') {
+    const l = d.limits || {};
+    body.innerHTML = `<p>Employees: <strong>${l.used_employees} / ${l.purchased_employees}</strong><br>Login Users: <strong>${l.used_users} / ${l.purchased_users}</strong><br>Max Admins: <strong>${l.max_admins}</strong><br>Storage Limit: <strong>${l.storage_limit_gb} GB</strong></p>`;
+  } else if (state.detailTab === 'modules') {
+    body.innerHTML = `<p><strong>Enabled Products:</strong> ${(d.products || []).filter(p => p.is_enabled).map(p => esc(p.product_key)).join(', ') || 'None'}</p>
+      <p style="margin-top:0.5rem;"><strong>Enabled Modules:</strong> ${(d.modules || []).filter(m => m.is_enabled).map(m => esc(m.module_key)).join(', ') || 'None'}</p>`;
+  } else if (state.detailTab === 'subscription') {
+    const s = d.subscription || {};
+    body.innerHTML = `<p><strong>Name:</strong> ${esc(s.subscription_name)}<br><strong>Status:</strong> <span class="badge badge-${esc(s.status)}">${esc(s.status)}</span><br><strong>Start:</strong> ${esc(s.start_date)} | <strong>Renewal:</strong> ${esc(s.renewal_date)}</p>`;
+  } else if (state.detailTab === 'admin') {
+    const a = d.adminContact || {};
+    body.innerHTML = `<div class="notice notice-warn">Invitation Status: <strong>${esc(a.invitation_status || 'pending_phase_3')}</strong></div>
+      <p><strong>Name:</strong> ${esc(a.full_name)}<br><strong>Email:</strong> ${esc(a.email)}<br><strong>Mobile:</strong> ${esc(a.mobile)}<br><strong>Designation:</strong> ${esc(a.designation)}</p>`;
+  } else {
+    const o = d.onboarding || {};
+    body.innerHTML = `<p><strong>Agreement Status:</strong> ${esc(o.agreement_status)} | <strong>Notes:</strong> ${esc(o.document_notes || '—')}</p>
+      <h4 style="margin:1rem 0 0.5rem;">Recent Audit History</h4>
+      <table><thead><tr><th>Action</th><th>Actor</th><th>Timestamp</th></tr></thead><tbody>${(d.auditLogs || []).map(l => `<tr><td>${esc(l.action)}</td><td>${esc(l.actor_email)}</td><td>${esc(l.created_at)}</td></tr>`).join('')}</tbody></table>`;
+  }
+}
+
+async function loadAuditLogs() {
+  try {
+    const res = await api('/api/v1/owner/audit-logs');
+    $('audit_table_wrap').innerHTML = `<table><thead><tr><th>Action</th><th>Entity</th><th>Actor</th><th>Date</th></tr></thead><tbody>${
+      res.logs.map(l => `<tr><td><strong>${esc(l.action)}</strong></td><td>${esc(l.entity_type)}</td><td>${esc(l.actor_email)}</td><td>${esc(l.created_at)}</td></tr>`).join('')
+    }</tbody></table>`;
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadAdminWorkspace() {
+  try {
+    const prof = await api('/api/v1/tenant/profile');
+    $('adm_tenant_name').textContent = prof.tenant.company_name;
+    $('adm_tenant_code').textContent = `Code: ${prof.tenant.company_code} • Status: ${prof.tenant.status.toUpperCase()}`;
+    const q = prof.quota;
+    $('adm_quota_badge').textContent = `${q.used_employees} / ${q.purchased_employees}`;
+    $('adm_quota_bar').style.width = `${q.purchased_employees ? Math.min(100, Math.round((q.used_employees / q.purchased_employees) * 100)) : 0}%`;
+
+    const mem = await api('/api/v1/tenant/members');
+    $('adm_members_table').innerHTML = `<table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Action</th></tr></thead><tbody>${
+      mem.members.map(m => `<tr><td>${esc(m.full_name)}</td><td>${esc(m.email)}</td><td>${esc(m.role)}</td><td>${m.is_primary_admin ? 'Primary' : `<button class="btn btn-danger btn-sm" data-rm-id="${esc(m.membership_id)}">Remove</button>`}</td></tr>`).join('')
+    }</tbody></table>`;
+    $('adm_members_table').querySelectorAll('[data-rm-id]').forEach(b => {
+      b.onclick = async () => {
+        try { await api(`/api/v1/tenant/members/${b.dataset.rmId}`, { method: 'DELETE' }); toast('Member removed'); loadAdminWorkspace(); } catch (err) { toast(err.message, true); }
+      };
+    });
+  } catch (e) { toast(e.message, true); }
+}
+
+async function logout() {
+  try { if (state.token) await api('/api/v1/auth/logout', { method: 'POST' }); } catch (e) {}
+  state.token = ''; state.user = null;
+  localStorage.removeItem('saas_token');
+  init();
+}
+
+// Event Bindings
+$('form_login').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const res = await api('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: $('login_email').value, password: $('login_password').value })
+    });
+    state.token = res.token;
+    localStorage.setItem('saas_token', res.token);
+    if (res.memberships && res.memberships.length) {
+      state.currentTenantId = res.memberships[0].tenantId;
+      localStorage.setItem('saas_tenant_id', state.currentTenantId);
+    }
+    toast('Signed in successfully');
+    init();
+  } catch (err) { toast(err.message, true); }
+};
+
+$('btn_logout').onclick = logout;
+document.querySelectorAll('.nav-item').forEach(b => {
+  b.onclick = () => {
+    if (b.dataset.nav === 'owner_wizard') startNewOnboarding();
+    else navigate(b.dataset.nav);
+  };
+});
+$('btn_dash_add_company').onclick = startNewOnboarding;
+$('btn_companies_add').onclick = startNewOnboarding;
+$('btn_view_all_companies').onclick = () => navigate('owner_companies');
+$('btn_filter_apply').onclick = loadCompaniesList;
+$('btn_wizard_cancel').onclick = () => navigate('owner_companies');
+$('btn_wiz_prev').onclick = () => { syncWizardDomToState(); state.wizStep = Math.max(1, state.wizStep - 1); renderWizard(); };
+$('btn_wiz_next').onclick = () => { syncWizardDomToState(); state.wizStep = Math.min(8, state.wizStep + 1); renderWizard(); };
+$('btn_wiz_draft').onclick = () => submitOnboarding(true);
+$('btn_wiz_submit').onclick = () => {
+  $('confirm_title').textContent = state.editingTenantId ? 'Confirm Company Updates' : 'Confirm Company Creation';
+  $('confirm_msg').textContent = 'Are you sure you want to provision this company tenant with the configured commercial limits and module entitlements?';
+  $('confirm_modal').classList.remove('hidden');
+};
+$('btn_confirm_cancel').onclick = () => $('confirm_modal').classList.add('hidden');
+$('btn_confirm_ok').onclick = () => { $('confirm_modal').classList.add('hidden'); submitOnboarding(false); };
+$('btn_det_back').onclick = () => navigate('owner_companies');
+$('btn_det_edit').onclick = () => {
+  const d = state.detailTenant;
+  state.editingTenantId = d.tenant.id;
+  state.wiz = defaultWizardData();
+  state.wiz.company = {
+    companyName: d.tenant.company_name, legalName: d.tenant.legal_name || '', companyCode: d.tenant.company_code,
+    companyType: d.tenant.company_type || '', industry: d.tenant.industry || '', gstNumber: d.tenant.gst_number || '',
+    panNumber: d.tenant.pan_number || '', cinNumber: d.tenant.cin_number || '', udyamNumber: d.tenant.udyam_number || '',
+    registeredAddress: d.tenant.address_line1 || '', billingAddress: d.tenant.billing_address || '',
+    city: d.tenant.city || '', state: d.tenant.state || 'Maharashtra', pincode: d.tenant.pincode || '',
+    country: d.tenant.country || 'India', contactPerson: d.tenant.contact_person || '',
+    contactDesignation: d.tenant.contact_designation || '', primaryEmail: d.tenant.contact_email || '',
+    primaryMobile: d.tenant.contact_phone || '', alternateMobile: d.tenant.alternate_phone || '',
+    website: d.tenant.website || '', internalNotes: d.tenant.internal_notes || ''
+  };
+  if (d.limits) {
+    state.wiz.limits.purchasedEmployees = d.limits.purchased_employees;
+    state.wiz.limits.purchasedUsers = d.limits.purchased_users;
+    state.wiz.limits.maxAdmins = d.limits.max_admins;
+    state.wiz.limits.storageLimitGb = d.limits.storage_limit_gb;
+  }
+  if (d.commercial) {
+    state.wiz.commercial.currency = d.commercial.currency;
+    state.wiz.commercial.perEmployeeRate = (d.commercial.per_employee_rate_minor || 0) / 100;
+    state.wiz.commercial.billableEmployees = d.commercial.billable_employees;
+    state.wiz.commercial.gstRatePercent = (d.commercial.gst_rate_bps || 1800) / 100;
+  }
+  if (d.adminContact) {
+    state.wiz.adminContact = {
+      fullName: d.adminContact.full_name, email: d.adminContact.email,
+      mobile: d.adminContact.mobile, designation: d.adminContact.designation
+    };
+  }
+  state.wizStep = 1;
+  $('wizard_title').textContent = `Edit Company — ${d.tenant.company_name}`;
+  navigate('owner_wizard');
+};
+
+$('btn_adm_add_member').onclick = () => $('member_modal').classList.remove('hidden');
+$('btn_member_cancel').onclick = () => $('member_modal').classList.add('hidden');
+$('form_add_member').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api('/api/v1/tenant/members', {
+      method: 'POST',
+      body: JSON.stringify({ fullName: $('m_name').value, email: $('m_email').value, role: $('m_role').value, department: $('m_dept').value })
+    });
+    $('member_modal').classList.add('hidden');
+    toast('Member added');
+    loadAdminWorkspace();
+  } catch (err) { toast(err.message, true); }
+};
+
+init();

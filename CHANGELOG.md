@@ -4,6 +4,26 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 2 Company Onboarding] — 2026-11-28
+
+### Added
+- **Database Migration (`migrations/0002_phase2_company_onboarding.sql`)**:
+  - Extended `tenants` and `seat_limits` safely with additive columns.
+  - Added `tenant_commercial_configurations`, `tenant_subscription_configurations`, `tenant_product_access`, `tenant_module_access`, `tenant_admin_contacts`, and `tenant_onboarding_records`.
+- **Integer Minor-Unit Billing Engine (`src/lib/pricing.js`)**: Zero floating-point calculation using integer paise/cents and basis points (`bps`).
+- **Validation & Normalization Engine (`src/lib/validation.js`)**: GSTIN, PAN, CIN, Indian Mobile, PIN code, email, company code format enforcement and rejection of password fields during Phase 2 onboarding.
+- **Dynamic Onboarding Catalog (`src/lib/onboarding_config.js`)**: Product/module definitions, currencies, billing cycles, document categories.
+- **Backend Endpoints (`src/routes/owner.js`, `src/index.js`)**:
+  - `GET /api/v1/owner/onboarding/config`
+  - `POST /api/v1/owner/tenants` (Atomic D1 `batch()` provisioning + idempotency key + duplicate protection)
+  - `GET /api/v1/owner/tenants` (Search & status filtering)
+  - `GET /api/v1/owner/tenants/:tenantId` (360-degree view)
+  - `PUT /api/v1/owner/tenants/:tenantId` (Atomic updates)
+- **Premium SaaS Studio Frontend (`public/index.html`, `public/styles.css`, `public/app.js`)**: Sidebar navigation (`Customers -> Companies -> Add Company`), 8-Step Onboarding Wizard, Live Billing Breakdown, Live Limits Preview, Company Details 7-tab page, Edit flow, and XSS-safe rendering.
+- **Automated Tests (`test/phase2_onboarding.test.js`)**: 11/11 passing unit & integration tests + live `wrangler dev` + local D1 verification.
+
+---
+
 ## [Phase 1.1 Security Remediation] — 2026-11-28
 
 ### Security & Fixes
