@@ -4,6 +4,18 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 3.1 Final Hardening & Audit Remediation] — 2026-11-28
+
+### Security & Fixes
+- **P3-AUD-01 (Existing Account Protection & Verified Linking)**: Blocked silent password resets on `POST /api/v1/admin/activate` (`409 EXISTING_ACCOUNT_LINK_REQUIRED`) and blocked Platform Owner invites upfront (`409 ACCOUNT_CONFLICT`). Added explicit `POST /api/v1/admin/invitations/link` (`handleLinkExistingAdminAccount`) requiring existing-password or matching non-owner session verification, preserving `password_hash`, `user_sessions`, and cross-tenant roles while blocking same-tenant role elevation (`409 MEMBERSHIP_ALREADY_EXISTS`).
+- **P3-AUD-02 (Expiry Enforcement on Revoke)**: Updated `handleRevokeAdminInvitation` in `src/routes/owner_invitations.js` to verify `Date.parse(inv.expires_at) <= Date.now()`, materialize stale `pending` rows cleanly as `expired` (`ADMIN_INVITATION_EXPIRED`), reject with `409 INVITATION_EXPIRED`, guard revoke updates with `datetime(expires_at) > datetime(?)`, and harden resend/payload bounds.
+- **P3-AUD-03 & P3-AUD-03B (Fail-Closed Rate Limits & Bounded Cleanup)**: Consolidated `getTrustedClientIp()` (`CF-Connecting-IP` only), configured `checkRateLimit` in `src/lib/rate_limit.js` to fail closed (`503 SECURITY_INFRASTRUCTURE_UNAVAILABLE`) outside `development` when `rate_limits` is missing, added `cleanupExpiredRateLimits()`, and wired Cloudflare Cron cleanup (`"0 */6 * * *"` in `wrangler.json` -> `scheduled()` in `src/index.js`).
+- **P3-AUD-04 (UI Error State & Linking Flow)**: Restored original button labels and disabled states on errors in `public/app.js`, prevented duplicate clicks with `state.invActionInFlight`, preserved revoke input reason on errors, added `/activate` verified linking form (`#form_link_existing_admin`), and added mobile rules in `public/styles.css`.
+- **P3-AUD-05 & P3-AUD-06 (Webhook HTTPS/Timeout & Canonical Docs)**: Added `validateWebhookUrl()` requiring HTTPS outside development, `AbortController` timeout (`EMAIL_WEBHOOK_TIMEOUT_MS`), blank API key validation, sanitized error responses in `src/lib/email.js`, and standardized `EMAIL_WEBHOOK_URL`/`EMAIL_API_KEY`/`EMAIL_PROVIDER` across reports.
+- **Tests & Verification**: Added 16 Phase 3.1 hardening & UI DOM tests in `test/phase3_1_hardening.test.js` (`131/131` total passing tests), live `wrangler dev` dev/prod/missing-table probes, disposable D1 migration & cleanup checks, and `wrangler deploy --dry-run`.
+
+---
+
 ## [Phase 3 Company Admin Activation, Identity, Membership & Tenant Access] — 2026-11-28
 
 ### Added & Hardened

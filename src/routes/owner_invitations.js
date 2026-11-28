@@ -8,7 +8,7 @@ const { uuidv4, randomToken, hashSha256, canonicalJson } = require('../lib/crypt
 const { query, queryOne, execute, batch } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
 const { getAllowedOrigins } = require('../lib/cors');
-const { checkRateLimit } = require('../lib/rate_limit');
+const { checkRateLimit, getTrustedClientIp } = require('../lib/rate_limit');
 const { deliverInvitationEmail } = require('../lib/email');
 const {
   extractStrictIdempotencyKey,
@@ -21,6 +21,30 @@ function jsonRes(data, status = 200, extraHeaders = {}) {
     status,
     headers: Object.assign({ 'Content-Type': 'application/json' }, extraHeaders)
   });
+}
+
+async function enforceOwnerRateLimit(req, env, user, tenantId, key, { maxAttempts, windowSeconds, endpoint, entityId }) {
+  const clientIp = getTrustedClientIp(req);
+  const rl = await checkRateLimit(env.DB, key, { maxAttempts, windowSeconds, env });
+  if (rl.unavailable) {
+    return jsonRes({
+      error: 'SECURITY_INFRASTRUCTURE_UNAVAILABLE',
+      message: 'Rate-limiting infrastructure is temporarily unavailable.'
+    }, 503);
+  }
+  if (!rl.allowed) {
+    await logAudit(env.DB, {
+      tenantId, actorId: user.id, actorEmail: user.email, action: 'RATE_LIMIT_EXCEEDED',
+      entityType: 'tenant_invitations', entityId,
+      newValues: { endpoint },
+      ipAddress: clientIp
+    });
+    return jsonRes({
+      error: 'RATE_LIMIT_EXCEEDED',
+      message: 'Too many requests. Please wait before retrying.'
+    }, 429, { 'Retry-After': String(rl.retryAfter) });
+  }
+  return null;
 }
 
 function resolveAppOrigin(req, env) {
@@ -175,23 +199,16 @@ async function handleGetAdminActivation(req, env, tenantId) {
 
 // POST /api/v1/owner/tenants/:tenantId/admin-invitations
 async function handleCreateAdminInvitation(req, env, user, tenantId) {
-  const rl = await checkRateLimit(env.DB, `owner_inv:${user.id}:${tenantId}`, {
-    maxAttempts: 20,
-    windowSeconds: 60,
-    failOpenOnMissingTable: true
+  const blocked = await enforceOwnerRateLimit(req, env, user, tenantId, `owner_inv:${user.id}:${tenantId}`, {
+    maxAttempts: 20, windowSeconds: 60, endpoint: 'create_admin_invitation', entityId: tenantId
   });
-  if (!rl.allowed) {
-    await logAudit(env.DB, {
-      tenantId, actorId: user.id, actorEmail: user.email, action: 'RATE_LIMIT_EXCEEDED',
-      entityType: 'tenant_invitations', entityId: tenantId,
-      newValues: { endpoint: 'create_admin_invitation' },
-      ipAddress: req.headers.get('cf-connecting-ip') || '127.0.0.1'
-    });
-    return jsonRes({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many invitation requests. Please wait before retrying.' }, 429, { 'Retry-After': String(rl.retryAfter) });
-  }
+  if (blocked) return blocked;
 
   let body = {};
   const rawBodyText = await req.text();
+  if (rawBodyText && rawBodyText.length > 8192) {
+    return jsonRes({ error: 'INVALID_PAYLOAD_SIZE', message: 'Request payload exceeds size limit.' }, 400);
+  }
   if (rawBodyText && rawBodyText.trim().length > 0) {
     try {
       body = JSON.parse(rawBodyText);
@@ -259,12 +276,24 @@ async function handleCreateAdminInvitation(req, env, user, tenantId) {
     }, 409);
   }
 
+  const existingOwnerMatch = await queryOne(
+    env.DB,
+    'SELECT id, is_platform_owner FROM platform_users WHERE email = ? AND deleted_at IS NULL',
+    [val.normalized.email]
+  );
+  if (existingOwnerMatch && existingOwnerMatch.is_platform_owner === 1) {
+    return jsonRes({
+      error: 'ACCOUNT_CONFLICT',
+      message: 'A Platform Owner email cannot be invited or converted into a Company Admin.'
+    }, 409);
+  }
+
   // Generate 256-bit cryptographically secure token and hash before persistence
   const invitationId = uuidv4();
   const rawToken = randomToken(32);
   const tokenHash = await hashSha256(rawToken);
   const expiresAt = new Date(Date.now() + val.normalized.expiresInDays * 86400000).toISOString();
-  const clientIp = req.headers.get('cf-connecting-ip') || '127.0.0.1';
+  const clientIp = getTrustedClientIp(req);
   const userAgent = req.headers.get('user-agent') || 'unknown';
 
   const statements = [];
@@ -378,20 +407,10 @@ async function handleCreateAdminInvitation(req, env, user, tenantId) {
 
 // POST /api/v1/owner/tenants/:tenantId/admin-invitations/:invitationId/resend
 async function handleResendAdminInvitation(req, env, user, tenantId, invitationId) {
-  const rl = await checkRateLimit(env.DB, `owner_resend:${user.id}:${tenantId}`, {
-    maxAttempts: 10,
-    windowSeconds: 60,
-    failOpenOnMissingTable: true
+  const blocked = await enforceOwnerRateLimit(req, env, user, tenantId, `owner_resend:${user.id}:${tenantId}`, {
+    maxAttempts: 10, windowSeconds: 60, endpoint: 'resend_admin_invitation', entityId: invitationId
   });
-  if (!rl.allowed) {
-    await logAudit(env.DB, {
-      tenantId, actorId: user.id, actorEmail: user.email, action: 'RATE_LIMIT_EXCEEDED',
-      entityType: 'tenant_invitations', entityId: invitationId,
-      newValues: { endpoint: 'resend_admin_invitation' },
-      ipAddress: req.headers.get('cf-connecting-ip') || '127.0.0.1'
-    });
-    return jsonRes({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many resend requests. Please try again shortly.' }, 429, { 'Retry-After': String(rl.retryAfter) });
-  }
+  if (blocked) return blocked;
 
   const state = await loadActivationState(env.DB, tenantId);
   if (!state) {
@@ -428,6 +447,9 @@ async function handleResendAdminInvitation(req, env, user, tenantId, invitationI
 
   let body = {};
   const rawBodyText = await req.text();
+  if (rawBodyText && rawBodyText.length > 8192) {
+    return jsonRes({ error: 'INVALID_PAYLOAD_SIZE', message: 'Request payload exceeds size limit.' }, 400);
+  }
   if (rawBodyText && rawBodyText.trim().length > 0) {
     try {
       body = JSON.parse(rawBodyText);
@@ -450,7 +472,7 @@ async function handleResendAdminInvitation(req, env, user, tenantId, invitationI
   const newTokenHash = await hashSha256(rawToken);
   const newExpiresAt = new Date(Date.now() + expiresInDays * 86400000).toISOString();
   const nextResendCount = Number(oldInv.resend_count || 0) + 1;
-  const clientIp = req.headers.get('cf-connecting-ip') || '127.0.0.1';
+  const clientIp = getTrustedClientIp(req);
   const userAgent = req.headers.get('user-agent') || 'unknown';
 
   const expectedOldStatus = oldInv.status; // 'pending' or 'expired'
@@ -467,10 +489,17 @@ async function handleResendAdminInvitation(req, env, user, tenantId, invitationI
               invitation_type, full_name, status, delivery_status, resend_count, updated_at
             ) VALUES (
               ?, ?, ?, 'company_admin', ?,
-              COALESCE((SELECT ? FROM tenant_invitations WHERE id = ? AND tenant_id = ? AND status = 'superseded'), NULL),
+              COALESCE((
+                SELECT ? FROM tenant_invitations
+                WHERE id = ? AND tenant_id = ? AND status = 'superseded'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM tenant_memberships
+                    WHERE tenant_id = ? AND role = 'company_admin' AND is_primary_admin = 1 AND deleted_at IS NULL
+                  )
+              ), NULL),
               ?, CURRENT_TIMESTAMP, 'initial_company_admin', ?, 'pending', 'pending', ?, CURRENT_TIMESTAMP
             )`,
-      params: [newInvId, tenantId, oldInv.email, newTokenHash, user.id, oldInv.id, tenantId, newExpiresAt, oldInv.full_name, nextResendCount]
+      params: [newInvId, tenantId, oldInv.email, newTokenHash, user.id, oldInv.id, tenantId, tenantId, newExpiresAt, oldInv.full_name, nextResendCount]
     },
     {
       sql: `UPDATE tenant_invitations SET superseded_by_invitation_id = ? WHERE id = ? AND tenant_id = ?`,
@@ -549,13 +578,38 @@ async function handleResendAdminInvitation(req, env, user, tenantId, invitationI
 
 // POST /api/v1/owner/tenants/:tenantId/admin-invitations/:invitationId/revoke
 async function handleRevokeAdminInvitation(req, env, user, tenantId, invitationId) {
-  const rl = await checkRateLimit(env.DB, `owner_revoke:${user.id}:${tenantId}`, {
-    maxAttempts: 20,
-    windowSeconds: 60,
-    failOpenOnMissingTable: true
+  const blocked = await enforceOwnerRateLimit(req, env, user, tenantId, `owner_revoke:${user.id}:${tenantId}`, {
+    maxAttempts: 20, windowSeconds: 60, endpoint: 'revoke_admin_invitation', entityId: invitationId
   });
-  if (!rl.allowed) {
-    return jsonRes({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests.' }, 429, { 'Retry-After': String(rl.retryAfter) });
+  if (blocked) return blocked;
+
+  let body = {};
+  const rawBodyText = await req.text();
+  if (rawBodyText && rawBodyText.length > 8192) {
+    return jsonRes({ error: 'INVALID_PAYLOAD_SIZE', message: 'Request payload exceeds size limit.' }, 400);
+  }
+  if (rawBodyText && rawBodyText.trim().length > 0) {
+    try {
+      body = JSON.parse(rawBodyText);
+    } catch (_) {
+      return jsonRes({ error: 'INVALID_JSON', message: 'Malformed JSON payload.' }, 400);
+    }
+  }
+  if (body && (typeof body !== 'object' || Array.isArray(body))) {
+    return jsonRes({ error: 'VALIDATION_ERROR', message: 'Request body must be an object.' }, 400);
+  }
+
+  const idemRes = extractStrictIdempotencyKey(req, body);
+  if (!idemRes.ok) {
+    return jsonRes({ error: 'INVALID_IDEMPOTENCY_KEY', message: idemRes.error }, 400);
+  }
+
+  const rawReason = body && body.reason !== undefined && body.reason !== null ? normalizeStr(body.reason) : '';
+  if (body && body.reason !== undefined && body.reason !== null && typeof body.reason !== 'string') {
+    return jsonRes({ error: 'VALIDATION_ERROR', message: 'Reason must be a string.' }, 400);
+  }
+  if (rawReason.length > 500) {
+    return jsonRes({ error: 'VALIDATION_ERROR', message: 'Reason cannot exceed 500 characters.' }, 400);
   }
 
   const tenant = await queryOne(env.DB, 'SELECT id FROM tenants WHERE id = ? AND deleted_at IS NULL', [tenantId]);
@@ -572,6 +626,10 @@ async function handleRevokeAdminInvitation(req, env, user, tenantId, invitationI
     return jsonRes({ error: 'NOT_FOUND', message: 'Invitation not found for this company.' }, 404);
   }
 
+  const clientIp = getTrustedClientIp(req);
+  const userAgent = req.headers.get('user-agent') || 'unknown';
+  const nowIso = new Date().toISOString();
+
   if (inv.status === 'activated') {
     return jsonRes({ error: 'ADMIN_ALREADY_ACTIVATED', message: 'Cannot revoke an already activated invitation.' }, 409);
   }
@@ -581,40 +639,35 @@ async function handleRevokeAdminInvitation(req, env, user, tenantId, invitationI
   if (inv.status === 'superseded') {
     return jsonRes({ error: 'INVITATION_SUPERSEDED', message: 'Superseded invitation cannot be revoked.' }, 409);
   }
-  if (inv.status === 'expired') {
-    return jsonRes({ error: 'INVITATION_EXPIRED', message: 'Expired invitation cannot be revoked.' }, 409);
-  }
-
-  let body = {};
-  const rawBodyText = await req.text();
-  if (rawBodyText && rawBodyText.trim().length > 0) {
-    try {
-      body = JSON.parse(rawBodyText);
-    } catch (_) {
-      return jsonRes({ error: 'INVALID_JSON', message: 'Malformed JSON payload.' }, 400);
+  if (inv.status === 'expired' || Date.parse(inv.expires_at) <= Date.now()) {
+    if (inv.status === 'pending') {
+      await batch(env.DB, [
+        {
+          sql: `UPDATE tenant_invitations SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND tenant_id = ? AND status = 'pending' AND datetime(expires_at) <= datetime(?)`,
+          params: [invitationId, tenantId, nowIso]
+        },
+        {
+          sql: `INSERT INTO audit_logs (id, tenant_id, actor_id, actor_email, action, entity_type, entity_id, old_values, new_values, ip_address, user_agent, created_at)
+                VALUES (?, ?, ?, ?, 'ADMIN_INVITATION_EXPIRED', 'tenant_invitations', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+          params: [
+            uuidv4(), tenantId, user.id, user.email, invitationId,
+            JSON.stringify({ previousStatus: 'pending' }),
+            JSON.stringify({ status: 'expired', source: 'revoke_rejected_expired', expiresAt: inv.expires_at }),
+            clientIp, userAgent
+          ]
+        }
+      ]);
     }
+    return jsonRes({ error: 'INVITATION_EXPIRED', message: 'Expired invitation cannot be revoked. Create a new invitation instead.' }, 409);
   }
-  if (body && (typeof body !== 'object' || Array.isArray(body))) {
-    return jsonRes({ error: 'VALIDATION_ERROR', message: 'Request body must be an object.' }, 400);
-  }
-
-  const rawReason = body && body.reason !== undefined && body.reason !== null ? normalizeStr(body.reason) : '';
-  if (body && body.reason !== undefined && body.reason !== null && typeof body.reason !== 'string') {
-    return jsonRes({ error: 'VALIDATION_ERROR', message: 'Reason must be a string.' }, 400);
-  }
-  if (rawReason.length > 500) {
-    return jsonRes({ error: 'VALIDATION_ERROR', message: 'Reason cannot exceed 500 characters.' }, 400);
-  }
-
-  const clientIp = req.headers.get('cf-connecting-ip') || '127.0.0.1';
-  const userAgent = req.headers.get('user-agent') || 'unknown';
 
   const results = await batch(env.DB, [
     {
       sql: `UPDATE tenant_invitations
             SET status = 'revoked', revoked_at = CURRENT_TIMESTAMP, revoked_by = ?, revoked_reason = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND tenant_id = ? AND status = 'pending'`,
-      params: [user.id, rawReason || null, invitationId, tenantId]
+            WHERE id = ? AND tenant_id = ? AND status = 'pending' AND datetime(expires_at) > datetime(?)`,
+      params: [user.id, rawReason || null, invitationId, tenantId, nowIso]
     },
     {
       sql: `UPDATE tenant_admin_contacts
@@ -636,7 +689,7 @@ async function handleRevokeAdminInvitation(req, env, user, tenantId, invitationI
 
   const changes = results[0] && results[0].meta ? results[0].meta.changes : 0;
   if (changes === 0) {
-    return jsonRes({ error: 'CONCURRENT_INVITATION_CONFLICT', message: 'Invitation could not be revoked because its state changed.' }, 409);
+    return jsonRes({ error: 'CONCURRENT_INVITATION_CONFLICT', message: 'Invitation could not be revoked because its state changed or it expired.' }, 409);
   }
 
   const updated = await queryOne(env.DB, 'SELECT * FROM tenant_invitations WHERE id = ?', [invitationId]);

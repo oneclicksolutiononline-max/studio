@@ -17,6 +17,7 @@ const state = {
   devActivationPreview: null,
   detailTab: 'info',
   isSubmitting: false,
+  invActionInFlight: false,
   act: { token: '', phase: 'loading', data: null, errorMsg: '', fieldErrors: {} }
 };
 
@@ -202,10 +203,13 @@ function renderActivationView() {
 
   if (a.phase === 'success') {
     const acc = (a.data && a.data.account) || {};
-    el.innerHTML = `<div class="notice notice-success"><strong>Account Activated Successfully</strong></div>
+    const credNote = acc.linkedExistingAccount
+      ? 'Your existing password and sessions were preserved cleanly. Sign in with your existing password to access your workspace.'
+      : 'Your Company Admin account is now active. Sign in with your new password to access your workspace.';
+    el.innerHTML = `<div class="notice notice-success"><strong>${acc.linkedExistingAccount ? 'Existing Account Linked Successfully' : 'Account Activated Successfully'}</strong></div>
       <h1 style="font-size:1.3rem;font-weight:700;margin-bottom:0.4rem;">Welcome to ${esc(acc.companyName || 'Your Company')}</h1>
       <p style="font-size:0.875rem;color:var(--text-muted);margin-bottom:1.25rem;">
-        Your Company Admin account (<strong>${esc(acc.email || '')}</strong>) is now active. Sign in with your new password to access your workspace.
+        ${esc(acc.email || '')} — ${esc(credNote)}
       </p>
       <button type="button" id="btn_act_go_login" class="btn btn-primary" style="width:100%;">Sign In to Company Workspace</button>`;
     $('btn_act_go_login').onclick = () => {
@@ -224,6 +228,8 @@ function renderActivationView() {
       superseded: { cls: 'notice-warn', title: 'Invitation Superseded', desc: a.errorMsg || 'A newer invitation was issued for your account. Please use the latest invitation link.' },
       already_activated: { cls: 'notice-info', title: 'Already Activated', desc: a.errorMsg || 'Your Company Admin account is already active. Please sign in.' },
       tenant_ineligible: { cls: 'notice-danger', title: 'Account Not Eligible', desc: a.errorMsg || 'This company account is currently ineligible for activation.' },
+      account_conflict: { cls: 'notice-danger', title: 'Account Not Permitted', desc: a.errorMsg || 'This email belongs to a Platform Owner account and cannot be used for Company Admin activation.' },
+      account_suspended: { cls: 'notice-danger', title: 'Account Suspended', desc: a.errorMsg || 'This account is suspended. Contact your Platform Owner.' },
       rate_limited: { cls: 'notice-warn', title: 'Too Many Attempts', desc: a.errorMsg || 'Too many requests detected. Please wait a few minutes and try again.' },
       network_error: { cls: 'notice-danger', title: 'Network Connection Error', desc: a.errorMsg || 'Unable to reach the server. Please check your connection and retry.' },
       error: { cls: 'notice-danger', title: 'Activation Unavailable', desc: a.errorMsg || 'Unable to process this activation request safely.' }
@@ -249,6 +255,107 @@ function renderActivationView() {
   const errC = a.fieldErrors.confirmPassword ? `<div class="field-error">${esc(a.fieldErrors.confirmPassword)}</div>` : '';
   const topErr = a.errorMsg ? `<div class="notice notice-danger">${esc(a.errorMsg)}</div>` : '';
   const isBusy = a.phase === 'submitting';
+
+  const applyServerErrorState = (resStatus, data) => {
+    if (resStatus === 429) {
+      state.act.phase = 'rate_limited';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'INVITATION_EXPIRED') {
+      state.act.phase = 'expired';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'INVITATION_REVOKED') {
+      state.act.phase = 'revoked';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'INVITATION_SUPERSEDED') {
+      state.act.phase = 'superseded';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'INVITATION_ALREADY_USED') {
+      state.act.phase = 'already_activated';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'TENANT_INELIGIBLE') {
+      state.act.phase = 'tenant_ineligible';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'ACCOUNT_CONFLICT') {
+      state.act.phase = 'account_conflict';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'ACCOUNT_SUSPENDED') {
+      state.act.phase = 'account_suspended';
+      state.act.errorMsg = data.message;
+    } else if (data.error === 'EXISTING_ACCOUNT_LINK_REQUIRED') {
+      state.act.phase = 'valid';
+      if (state.act.data && state.act.data.invitation) state.act.data.invitation.existingAccount = true;
+      state.act.errorMsg = data.message;
+    } else if (resStatus === 400 && data.errors) {
+      state.act.phase = 'valid';
+      state.act.fieldErrors = data.errors;
+      state.act.errorMsg = data.message;
+    } else {
+      state.act.phase = 'valid';
+      state.act.errorMsg = data.message || 'Activation failed. Please verify your inputs.';
+    }
+  };
+
+  if (inv.existingAccount) {
+    el.innerHTML = `<h1 style="font-size:1.35rem;font-weight:700;margin-bottom:0.35rem;">Link Existing Account</h1>
+      <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">Verify your existing account password to link this Company Admin workspace without changing your credentials.</p>
+      <div class="act-meta-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+          <strong>${esc(inv.companyName || '')}</strong>
+          <span class="badge badge-invited">EXISTING ACCOUNT</span>
+        </div>
+        <div><strong>Admin:</strong> ${esc(inv.adminName || 'Company Admin')}</div>
+        <div><strong>Email:</strong> ${esc(inv.email || '')}</div>
+        <div><strong>Role:</strong> ${esc(inv.roleLabel || 'Company Admin')}</div>
+      </div>
+      <div class="notice notice-info">Your existing password and active sessions will remain unchanged.</div>
+      ${topErr}
+      <form id="form_link_existing_admin">
+        <div class="form-group">
+          <label class="form-label" for="act_current_password">Existing Account Password <span class="req">*</span></label>
+          <input type="password" id="act_current_password" autocomplete="current-password" required ${isBusy ? 'disabled' : ''} placeholder="Enter your current account password">
+        </div>
+        <button type="submit" id="btn_act_link_submit" class="btn btn-primary" style="width:100%;" ${isBusy ? 'disabled' : ''}>
+          ${isBusy ? 'Verifying & Linking...' : 'Verify & Link Company Admin Account'}
+        </button>
+      </form>`;
+
+    $('form_link_existing_admin').onsubmit = async e => {
+      e.preventDefault();
+      if (state.act.phase === 'submitting') return;
+      const currentPassword = $('act_current_password').value;
+      if (!currentPassword) {
+        state.act.errorMsg = 'Current password is required to verify account ownership.';
+        renderActivationView();
+        return;
+      }
+      state.act.phase = 'submitting';
+      state.act.errorMsg = '';
+      state.act.fieldErrors = {};
+      renderActivationView();
+      try {
+        const res = await fetch('/api/v1/admin/invitations/link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: state.act.token, currentPassword })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          state.act.token = '';
+          state.act.phase = 'success';
+          state.act.data = data;
+          renderActivationView();
+          return;
+        }
+        applyServerErrorState(res.status, data);
+        renderActivationView();
+      } catch (_) {
+        state.act.phase = 'network_error';
+        state.act.errorMsg = 'Network error while verifying and linking account.';
+        renderActivationView();
+      }
+    };
+    return;
+  }
 
   el.innerHTML = `<h1 style="font-size:1.35rem;font-weight:700;margin-bottom:0.35rem;">Activate Company Admin</h1>
     <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">Set a strong password to complete your initial Company Admin setup.</p>
@@ -342,32 +449,7 @@ function renderActivationView() {
         renderActivationView();
         return;
       }
-      if (res.status === 429) {
-        state.act.phase = 'rate_limited';
-        state.act.errorMsg = data.message;
-      } else if (data.error === 'INVITATION_EXPIRED') {
-        state.act.phase = 'expired';
-        state.act.errorMsg = data.message;
-      } else if (data.error === 'INVITATION_REVOKED') {
-        state.act.phase = 'revoked';
-        state.act.errorMsg = data.message;
-      } else if (data.error === 'INVITATION_SUPERSEDED') {
-        state.act.phase = 'superseded';
-        state.act.errorMsg = data.message;
-      } else if (data.error === 'INVITATION_ALREADY_USED') {
-        state.act.phase = 'already_activated';
-        state.act.errorMsg = data.message;
-      } else if (data.error === 'TENANT_INELIGIBLE') {
-        state.act.phase = 'tenant_ineligible';
-        state.act.errorMsg = data.message;
-      } else if (res.status === 400 && data.errors) {
-        state.act.phase = 'valid';
-        state.act.fieldErrors = data.errors;
-        state.act.errorMsg = data.message;
-      } else {
-        state.act.phase = 'valid';
-        state.act.errorMsg = data.message || 'Activation failed. Please verify your inputs.';
-      }
+      applyServerErrorState(res.status, data);
       renderActivationView();
     } catch (_) {
       state.act.phase = 'network_error';
@@ -1071,7 +1153,10 @@ function renderOwnerAdminActivationTab(body) {
 
   if ($('btn_inv_create')) {
     $('btn_inv_create').onclick = async () => {
+      if (state.invActionInFlight) return;
       const btn = $('btn_inv_create');
+      const origText = btn.textContent;
+      state.invActionInFlight = true;
       btn.disabled = true; btn.textContent = 'Creating...';
       try {
         const res = await api(`/api/v1/owner/tenants/${t.id}/admin-invitations`, {
@@ -1087,13 +1172,22 @@ function renderOwnerAdminActivationTab(body) {
         state.detailActivation = await api(`/api/v1/owner/tenants/${t.id}/admin-activation`);
         state.devActivationPreview = res.devActivationPreview || null;
         renderDetailsTabs();
-      } catch (e) { toast(e.message, true); btn.disabled = false; renderDetailsTabs(); }
+      } catch (e) {
+        toast(e.message || 'Failed to create invitation.', true);
+        btn.disabled = false;
+        btn.textContent = origText;
+      } finally {
+        state.invActionInFlight = false;
+      }
     };
   }
 
   if ($('btn_inv_resend') && activeInv) {
     $('btn_inv_resend').onclick = async () => {
+      if (state.invActionInFlight) return;
       const btn = $('btn_inv_resend');
+      const origText = btn.textContent;
+      state.invActionInFlight = true;
       btn.disabled = true; btn.textContent = 'Resending...';
       try {
         const res = await api(`/api/v1/owner/tenants/${t.id}/admin-invitations/${activeInv.id}/resend`, {
@@ -1104,13 +1198,22 @@ function renderOwnerAdminActivationTab(body) {
         state.detailActivation = await api(`/api/v1/owner/tenants/${t.id}/admin-activation`);
         state.devActivationPreview = res.devActivationPreview || null;
         renderDetailsTabs();
-      } catch (e) { toast(e.message, true); btn.disabled = false; }
+      } catch (e) {
+        toast(e.message || 'Failed to resend invitation.', true);
+        btn.disabled = false;
+        btn.textContent = origText;
+      } finally {
+        state.invActionInFlight = false;
+      }
     };
   }
 
   if ($('btn_inv_revoke') && activeInv) {
     $('btn_inv_revoke').onclick = async () => {
+      if (state.invActionInFlight) return;
       const btn = $('btn_inv_revoke');
+      const origText = btn.textContent;
+      state.invActionInFlight = true;
       btn.disabled = true; btn.textContent = 'Revoking...';
       try {
         const res = await api(`/api/v1/owner/tenants/${t.id}/admin-invitations/${activeInv.id}/revoke`, {
@@ -1121,7 +1224,13 @@ function renderOwnerAdminActivationTab(body) {
         state.detailActivation = await api(`/api/v1/owner/tenants/${t.id}/admin-activation`);
         state.devActivationPreview = null;
         renderDetailsTabs();
-      } catch (e) { toast(e.message, true); btn.disabled = false; }
+      } catch (e) {
+        toast(e.message || 'Failed to revoke invitation.', true);
+        btn.disabled = false;
+        btn.textContent = origText;
+      } finally {
+        state.invActionInFlight = false;
+      }
     };
   }
 }

@@ -5,7 +5,7 @@ const { verifyPassword, uuidv4, hashSha256, randomToken } = require('../lib/cryp
 const { signJwt, resolveJwtSecret } = require('../lib/jwt');
 const { queryOne, execute, query } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
-const { checkRateLimit } = require('../lib/rate_limit');
+const { checkRateLimit, getTrustedClientIp } = require('../lib/rate_limit');
 
 async function handleLogin(req, env) {
   let secret;
@@ -37,13 +37,22 @@ async function handleLogin(req, env) {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const clientIp = req.headers.get('cf-connecting-ip') || '127.0.0.1';
+  const clientIp = getTrustedClientIp(req);
 
   const rlLogin = await checkRateLimit(env.DB, `login_ip:${clientIp}`, {
     maxAttempts: 25,
     windowSeconds: 60,
-    failOpenOnMissingTable: true
+    env
   });
+  if (rlLogin.unavailable) {
+    return new Response(JSON.stringify({
+      error: 'SECURITY_INFRASTRUCTURE_UNAVAILABLE',
+      message: 'Authentication security service is temporarily unavailable.'
+    }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
   if (!rlLogin.allowed) {
     await logAudit(env.DB, {
       actorEmail: normalizedEmail,

@@ -57,6 +57,7 @@ async function run() {
   db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0001_phase1_foundation.sql'), 'utf8'));
   db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0002_phase2_company_onboarding.sql'), 'utf8'));
   db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0003_phase2_constraints.sql'), 'utf8'));
+  db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0004_phase3_admin_activation.sql'), 'utf8'));
 
   const { hashPassword } = require('../src/lib/crypto');
   const { signJwt, resolveJwtSecret, DEV_FALLBACK_JWT_SECRET } = require('../src/lib/jwt');

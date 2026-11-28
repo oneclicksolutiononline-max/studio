@@ -88,5 +88,5 @@ Additive migration verified across both unit `D1Mock` (SQLite `PRAGMA foreign_ke
 - **Unmodified Scope Boundaries**: Phase 4 invoicing/billing snapshots/payment ledgers and Phase 6 HRMS sync were intentionally NOT started.
 - **Production Configuration Prerequisites**:
   1. Configure Worker secret `JWT_SECRET` (minimum 32+ random bytes) before deployment (`resolveJwtSecret` fails closed in production if missing or dev-default).
-  2. Configure `EMAIL_WEBHOOK_URL` (+ optional `EMAIL_WEBHOOK_AUTH_TOKEN`, `EMAIL_FROM_ADDRESS`) in production for outbound email delivery; otherwise invitations store safely with `delivery_status = 'unavailable'` without exposing any activation link in production responses.
+  2. Configure `EMAIL_WEBHOOK_URL` (`https://` required outside dev; optional `EMAIL_API_KEY`, `EMAIL_PROVIDER`, `EMAIL_WEBHOOK_TIMEOUT_MS`) in production for outbound email delivery; otherwise invitations store safely with `delivery_status = 'unavailable'` without exposing any activation link in production responses.
   3. Apply remote D1 migrations (`0001`..`0004`) before deploying updated Worker code.

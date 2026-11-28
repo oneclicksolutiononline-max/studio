@@ -34,5 +34,10 @@
     "JWT_ISSUER": "https://studio.oneclicksolution.online",
     "JWT_AUDIENCE": "oneclick-saas",
     "ALLOWED_ORIGINS": "https://studio.oneclicksolution.online"
+  },
+  "triggers": {
+    "crons": [
+      "0 */6 * * *"
+    ]
   }
 }

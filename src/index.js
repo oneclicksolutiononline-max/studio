@@ -25,8 +25,10 @@ const {
 } = require('./routes/owner_invitations');
 const {
   handleValidateAdminInvitation,
-  handleActivateAdminAccount
+  handleActivateAdminAccount,
+  handleLinkExistingAdminAccount
 } = require('./routes/admin_activation');
+const { cleanupExpiredRateLimits } = require('./lib/rate_limit');
 const {
   handleGetProfile,
   handleUpdateSettings,
@@ -91,7 +93,7 @@ async function handleRequest(req, env) {
     });
   }
 
-  // 1. PUBLIC AUTH & ADMIN ACTIVATION ROUTES
+  // 1. PUBLIC & TOKEN-VERIFIED AUTH / ADMIN ACTIVATION ROUTES
   if (path === '/api/v1/auth/login' && method === 'POST') {
     return await handleLogin(req, env);
   }
@@ -100,6 +102,9 @@ async function handleRequest(req, env) {
   }
   if (path === '/api/v1/admin/activate' && method === 'POST') {
     return await handleActivateAdminAccount(req, env);
+  }
+  if (path === '/api/v1/admin/invitations/link' && method === 'POST') {
+    return await handleLinkExistingAdminAccount(req, env);
   }
 
   // 2. AUTHENTICATED ROUTES
@@ -284,6 +289,22 @@ export default {
         headers: { 'Content-Type': 'application/json' }
       });
       return applySecurityHeaders(applyCorsHeaders(req, errRes, env), reqPath);
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    const task = (async () => {
+      if (!env || !env.DB) return;
+      try {
+        await cleanupExpiredRateLimits(env.DB, { maxAgeSeconds: 86400, limit: 500 });
+      } catch (err) {
+        console.error('Scheduled rate-limit cleanup failed:', err && err.message ? err.message : 'unknown error');
+      }
+    })();
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(task);
+    } else {
+      await task;
     }
   }
 };
