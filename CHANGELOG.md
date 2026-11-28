@@ -4,6 +4,18 @@ All notable changes to the OneClick SaaS Platform (`oneclick-saas-platform` / `s
 
 ---
 
+## [Phase 3 Company Admin Activation, Identity, Membership & Tenant Access] — 2026-11-28
+
+### Added & Hardened
+- **Database Migration (`migrations/0004_phase3_admin_activation.sql`)**: Extended `tenant_invitations` with additive lifecycle/delivery/idempotency/audit columns (`invitation_type`, `status`, `delivery_status`, `resend_count`, `superseded_at`, `superseded_by_invitation_id`, `revoked_*`, `activated_user_id`, `idempotency_key`, `request_hash`), added DB partial unique constraints `idx_invites_one_active_initial`, `idx_memberships_one_primary_admin`, `idx_invites_idem_key`, and created D1-backed `rate_limits` table.
+- **Owner Invitation Lifecycle APIs (`src/routes/owner_invitations.js`)**: Implemented `GET /api/v1/owner/tenants/:tenantId/admin-activation`, `POST .../admin-invitations` (strict idempotency key + SHA-256 `request_hash`), `POST .../resend` (atomically supersedes prior active token), and `POST .../revoke`, guarded by `authenticate` + `requirePlatformOwner`.
+- **Public Token Validation & Atomic Activation APIs (`src/routes/admin_activation.js`)**: Implemented `POST /api/v1/admin/invitations/validate` and `POST /api/v1/admin/activate` using 256-bit CSPRNG SHA-256 hashed single-use tokens, strict input allowlists (`token`, `password`, `confirmPassword`), strong password checks (`validateAdminPassword`), and atomic D1 `batch()` execution (`platform_users` -> conditional `tenant_invitations` -> `COALESCE` NULL-guarded `tenant_memberships` -> `seat_limits.used_users` -> `tenant_admin_contacts` -> `audit_logs`).
+- **Rate Limiting & Email Delivery (`src/lib/rate_limit.js`, `src/lib/email.js`, `src/routes/auth.js`)**: Added atomic D1 counters (`checkRateLimit`) across invitation, validation, activation, and login endpoints; added `deliverInvitationEmail()` returning `'unavailable'` when unconfigured (dev link preview strictly restricted to `ENVIRONMENT === 'development'`).
+- **Routing & Fragment Security (`wrangler.json`, `src/index.js`, `public/index.html`, `public/app.js`, `public/styles.css`)**: Added `assets.run_worker_first` + direct `env.ASSETS.fetch('/')` for `/activate` (eliminating `/index.html` 307 redirect) with `Referrer-Policy: no-referrer`, immediate `history.replaceState` URL hash scrubbing, Owner `Admin Activation` tab UI, and complete multi-state `/activate` page with password strength meter.
+- **Verification & Documentation**: Added 22 tests in `test/phase3_admin_activation.test.js` (`115/115` total passing tests), verified disposable `0001..0004` migrations, `npx wrangler deploy --dry-run`, live `wrangler dev` + D1 E2E probes in both `development` and `production` modes, and wrote `PHASE3_IMPLEMENTATION_PLAN.md`, `PHASE3_IMPLEMENTATION_REPORT.md`, and `PHASE3_SECURITY_REVIEW.md`.
+
+---
+
 ## [Phase 2.3 Security & Validation Remediation] — 2026-11-28
 
 ### Security & Fixes

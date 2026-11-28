@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
   <title>OneClick Studio — Enterprise SaaS Control Plane</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -18,15 +19,26 @@
       <p style="font-size:0.875rem;color:var(--text-muted);margin-bottom:1.5rem;">Multi-tenant SaaS management &amp; provisioning.</p>
       <form id="form_login">
         <div class="form-group">
-          <label class="form-label">Email Address</label>
+          <label class="form-label" for="login_email">Email Address</label>
           <input type="email" id="login_email" required placeholder="superadmin@oneclicksolution.online">
         </div>
         <div class="form-group">
-          <label class="form-label">Password</label>
+          <label class="form-label" for="login_password">Password</label>
           <input type="password" id="login_password" required placeholder="••••••••">
         </div>
         <button type="submit" id="btn_login" class="btn btn-primary" style="width:100%;margin-top:0.5rem;">Sign In</button>
       </form>
+    </div>
+  </div>
+
+  <!-- ADMIN ACCOUNT ACTIVATION VIEW -->
+  <div id="view_activate" class="auth-shell hidden">
+    <div class="auth-card" style="max-width:480px;">
+      <div style="display:flex;align-items:center;gap:0.65rem;margin-bottom:1.15rem;color:var(--primary);font-weight:700;font-size:1.2rem;">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+        OneClick Studio
+      </div>
+      <div id="act_container"></div>
     </div>
   </div>
 

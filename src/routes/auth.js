@@ -5,6 +5,7 @@ const { verifyPassword, uuidv4, hashSha256, randomToken } = require('../lib/cryp
 const { signJwt, resolveJwtSecret } = require('../lib/jwt');
 const { queryOne, execute, query } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
+const { checkRateLimit } = require('../lib/rate_limit');
 
 async function handleLogin(req, env) {
   let secret;
@@ -36,6 +37,26 @@ async function handleLogin(req, env) {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
+  const clientIp = req.headers.get('cf-connecting-ip') || '127.0.0.1';
+
+  const rlLogin = await checkRateLimit(env.DB, `login_ip:${clientIp}`, {
+    maxAttempts: 25,
+    windowSeconds: 60,
+    failOpenOnMissingTable: true
+  });
+  if (!rlLogin.allowed) {
+    await logAudit(env.DB, {
+      actorEmail: normalizedEmail,
+      action: 'RATE_LIMIT_EXCEEDED',
+      entityType: 'auth_login',
+      entityId: clientIp,
+      ipAddress: clientIp
+    });
+    return new Response(JSON.stringify({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many login attempts. Please wait and try again.' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(rlLogin.retryAfter) }
+    });
+  }
 
   // Query User
   const user = await queryOne(
@@ -70,7 +91,6 @@ async function handleLogin(req, env) {
 
   // Verify Password
   const isMatch = await verifyPassword(password, user.password_hash);
-  const clientIp = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || '127.0.0.1';
   const userAgent = req.headers.get('user-agent') || 'unknown';
 
   if (!isMatch) {
@@ -86,6 +106,17 @@ async function handleLogin(req, env) {
     }
 
     await execute(env.DB, lockSql, lockParams);
+
+    await logAudit(env.DB, {
+      actorId: user.id,
+      actorEmail: user.email,
+      action: attempts >= 5 ? 'USER_LOGIN_LOCKED' : 'USER_LOGIN_FAILED',
+      entityType: 'platform_users',
+      entityId: user.id,
+      newValues: { attempts },
+      ipAddress: clientIp,
+      userAgent
+    });
 
     return new Response(JSON.stringify({ error: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' }), {
       status: 401,

@@ -550,6 +550,137 @@ function validateOnboardingPayload(payload, { isDraft = false, existing = null }
   };
 }
 
+const ACTIVATION_TOKEN_REGEX = /^[a-f0-9]{64}$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+
+function extractStrictIdempotencyKey(req, body) {
+  const headerKey = req.headers.get('x-idempotency-key');
+  const hasHeaderKey = headerKey !== null;
+  const hasBodyKey = Boolean(body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'idempotencyKey'));
+
+  const validateSingle = raw => {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    return IDEMPOTENCY_KEY_REGEX.test(trimmed) ? trimmed : null;
+  };
+
+  if (hasHeaderKey && hasBodyKey) {
+    const validHdr = validateSingle(headerKey);
+    const validBody = validateSingle(body.idempotencyKey);
+    if (!validHdr || !validBody || validHdr !== validBody) {
+      return { ok: false, error: 'X-Idempotency-Key header and body idempotencyKey must both be valid and match when both are provided.' };
+    }
+    return { ok: true, idempotencyKey: validHdr };
+  }
+
+  if (hasHeaderKey || hasBodyKey) {
+    const rawKey = hasHeaderKey ? headerKey : body.idempotencyKey;
+    const validKey = validateSingle(rawKey);
+    if (!validKey) {
+      return { ok: false, error: 'Idempotency key must be a non-empty string (1–128 alphanumeric, hyphen, or underscore characters).' };
+    }
+    return { ok: true, idempotencyKey: validKey };
+  }
+
+  return { ok: true, idempotencyKey: null };
+}
+
+function validateActivationToken(token) {
+  if (typeof token !== 'string') return null;
+  const cleaned = token.trim().toLowerCase();
+  return ACTIVATION_TOKEN_REGEX.test(cleaned) ? cleaned : null;
+}
+
+function validateAdminPassword(password, confirmPassword, { email = '', companyCode = '' } = {}) {
+  const errors = {};
+  if (typeof password !== 'string') {
+    errors.password = 'Password must be a string.';
+    return { valid: false, errors };
+  }
+  if (typeof confirmPassword !== 'string') {
+    errors.confirmPassword = 'Password confirmation is required.';
+    return { valid: false, errors };
+  }
+  if (password.length < 12 || password.length > 128) {
+    errors.password = 'Password must be between 12 and 128 characters long.';
+  } else if (password !== password.trim()) {
+    errors.password = 'Password cannot begin or end with whitespace.';
+  } else {
+    const hasUpper = /[A-Z]/.test(password);
+    const hasLower = /[a-z]/.test(password);
+    const hasDigit = /[0-9]/.test(password);
+    const hasSpecial = /[^A-Za-z0-9\s]/.test(password);
+    if (!hasUpper || !hasLower || !hasDigit || !hasSpecial) {
+      errors.password = 'Password must include uppercase, lowercase, digit, and special character.';
+    } else {
+      const lowerPwd = password.toLowerCase();
+      const emailLocal = normalizeEmail(email).split('@')[0] || '';
+      const codeLower = normalizeStr(companyCode).toLowerCase();
+      const weakTokens = ['password', 'admin@123', 'qwerty', '123456789012', 'oneclick'];
+      if (weakTokens.some(w => lowerPwd.includes(w))) {
+        errors.password = 'Password contains a common weak phrase.';
+      } else if (emailLocal.length >= 4 && lowerPwd.includes(emailLocal)) {
+        errors.password = 'Password must not contain parts of your email address.';
+      } else if (codeLower.length >= 3 && lowerPwd.includes(codeLower)) {
+        errors.password = 'Password must not contain your company code.';
+      }
+    }
+  }
+
+  if (password !== confirmPassword) {
+    errors.confirmPassword = 'Password and confirmation do not match.';
+  }
+
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+function validateInvitationCreatePayload(body, fallbackContact = null) {
+  const errors = {};
+  if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+    return { valid: false, errors: { payload: 'Request body must be a JSON object.' }, normalized: null };
+  }
+  const src = body || {};
+  const forbiddenKeys = ['role', 'tenantId', 'tenant_id', 'userId', 'user_id', 'status', 'token', 'tokenHash', 'token_hash', 'password', 'passwordHash', 'password_hash', 'isPlatformOwner', 'invitationType'];
+  for (const fk of forbiddenKeys) {
+    if (Object.prototype.hasOwnProperty.call(src, fk)) {
+      errors[fk] = `Field '${fk}' cannot be overridden by client input.`;
+    }
+  }
+
+  const rawEmail = src.email !== undefined ? src.email : (fallbackContact ? fallbackContact.email : '');
+  const rawName = src.fullName !== undefined ? src.fullName : (fallbackContact ? fallbackContact.full_name : '');
+  const email = typeof rawEmail === 'string' ? normalizeEmail(rawEmail) : '';
+  const fullName = typeof rawName === 'string' ? normalizeStr(rawName) : '';
+
+  if (!email || email.length > 200 || !isValidEmail(email)) {
+    errors.email = 'Valid Company Admin email address is required.';
+  }
+  if (!fullName || fullName.length < 2 || fullName.length > 150) {
+    errors.fullName = 'Company Admin full name must be between 2 and 150 characters.';
+  }
+
+  let expiresInDays = 7;
+  if (src.expiresInDays !== undefined && src.expiresInDays !== null) {
+    const parsedDays = Number(src.expiresInDays);
+    if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 30) {
+      errors.expiresInDays = 'Expiration days must be an integer between 1 and 30.';
+    } else {
+      expiresInDays = parsedDays;
+    }
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    normalized: {
+      email,
+      fullName,
+      expiresInDays
+    }
+  };
+}
+
 module.exports = {
   normalizeStr,
   normalizeUpper,
@@ -562,5 +693,10 @@ module.exports = {
   isValidCIN,
   isValidPIN,
   isValidCompanyCode,
-  validateOnboardingPayload
+  validateOnboardingPayload,
+  extractStrictIdempotencyKey,
+  validateActivationToken,
+  validateAdminPassword,
+  validateInvitationCreatePayload,
+  UUID_REGEX
 };

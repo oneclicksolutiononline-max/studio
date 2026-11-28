@@ -5,7 +5,7 @@
 const { uuidv4, hashSha256, canonicalJson } = require('../lib/crypto');
 const { query, queryOne, execute, batch } = require('../lib/db');
 const { logAudit } = require('../lib/audit');
-const { validateOnboardingPayload } = require('../lib/validation');
+const { validateOnboardingPayload, extractStrictIdempotencyKey } = require('../lib/validation');
 const { calculateEstimatedBilling } = require('../lib/pricing');
 const { ONBOARDING_CATALOG } = require('../lib/onboarding_config');
 
@@ -114,38 +114,11 @@ async function handleCreateTenant(req, env, user) {
   }
 
   // R2-02 & A2-04: Strict Idempotency Key Type, Format & Header/Body Conflict Validation before any DB call
-  const headerKey = req.headers.get('x-idempotency-key');
-  const hasHeaderKey = headerKey !== null;
-  const hasBodyKey = Object.prototype.hasOwnProperty.call(body, 'idempotencyKey');
-  let idempotencyKey = null;
-
-  const validateIdemKey = raw => {
-    if (typeof raw !== 'string') return null;
-    const trimmed = raw.trim();
-    return /^[A-Za-z0-9_-]{1,128}$/.test(trimmed) ? trimmed : null;
-  };
-
-  if (hasHeaderKey && hasBodyKey) {
-    const validHdr = validateIdemKey(headerKey);
-    const validBody = validateIdemKey(body.idempotencyKey);
-    if (!validHdr || !validBody || validHdr !== validBody) {
-      return jsonRes({
-        error: 'INVALID_IDEMPOTENCY_KEY',
-        message: 'X-Idempotency-Key header and body idempotencyKey must both be valid and match when both are provided.'
-      }, 400);
-    }
-    idempotencyKey = validHdr;
-  } else if (hasHeaderKey || hasBodyKey) {
-    const rawKey = hasHeaderKey ? headerKey : body.idempotencyKey;
-    const validKey = validateIdemKey(rawKey);
-    if (!validKey) {
-      return jsonRes({
-        error: 'INVALID_IDEMPOTENCY_KEY',
-        message: 'Idempotency key must be a non-empty string (1–128 alphanumeric, hyphen, or underscore characters).'
-      }, 400);
-    }
-    idempotencyKey = validKey;
+  const idemRes = extractStrictIdempotencyKey(req, body);
+  if (!idemRes.ok) {
+    return jsonRes({ error: 'INVALID_IDEMPOTENCY_KEY', message: idemRes.error }, 400);
   }
+  const idempotencyKey = idemRes.idempotencyKey;
 
   const isDraft = body.onboardingState === 'draft';
 

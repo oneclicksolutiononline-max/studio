@@ -13,7 +13,11 @@ const state = {
   wiz: null,
   wizErrors: {},
   detailTenant: null,
-  detailTab: 'info'
+  detailActivation: null,
+  devActivationPreview: null,
+  detailTab: 'info',
+  isSubmitting: false,
+  act: { token: '', phase: 'loading', data: null, errorMsg: '', fieldErrors: {} }
 };
 
 function esc(str) {
@@ -153,7 +157,278 @@ function computePreviewBilling(c) {
   return { empCharges, usrCharges, baseFee, addFee, disc, taxable, gst, total, monthlyEquivalent, days, cycle };
 }
 
+function extractActivationTokenFromLocation() {
+  const hash = window.location.hash || '';
+  let tok = '';
+  if (hash.startsWith('#token=')) tok = decodeURIComponent(hash.slice(7));
+  else if (hash.startsWith('#activate=')) tok = decodeURIComponent(hash.slice(10));
+  if (window.location.pathname === '/activate' || tok) {
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, '', '/activate');
+    }
+    return { isActivationRoute: true, token: tok.trim() };
+  }
+  return { isActivationRoute: false, token: '' };
+}
+
+function evaluatePasswordStrength(pwd) {
+  const s = String(pwd || '');
+  const checks = {
+    len: s.length >= 12 && s.length <= 128,
+    upper: /[A-Z]/.test(s),
+    lower: /[a-z]/.test(s),
+    digit: /[0-9]/.test(s),
+    special: /[^A-Za-z0-9\s]/.test(s),
+    noEdgeSpace: s.length === 0 || s === s.trim()
+  };
+  const score = [checks.len, checks.upper, checks.lower, checks.digit, checks.special].filter(Boolean).length;
+  return { checks, score, allMet: checks.len && checks.upper && checks.lower && checks.digit && checks.special && checks.noEdgeSpace };
+}
+
+function renderActivationView() {
+  const el = $('act_container');
+  if (!el) return;
+  const a = state.act;
+  const goToLoginBtn = `<button type="button" id="btn_act_go_login" class="btn btn-primary" style="width:100%;">Go to Sign In</button>`;
+
+  if (a.phase === 'loading') {
+    el.innerHTML = `<h1 style="font-size:1.3rem;font-weight:700;margin-bottom:0.5rem;">Verifying Activation Link</h1>
+      <p style="font-size:0.86rem;color:var(--text-muted);margin-bottom:1.15rem;">Checking invitation status securely...</p>
+      <div class="skeleton-bar" style="width:85%;"></div>
+      <div class="skeleton-bar" style="width:65%;"></div>
+      <div class="skeleton-bar" style="width:92%;height:38px;"></div>`;
+    return;
+  }
+
+  if (a.phase === 'success') {
+    const acc = (a.data && a.data.account) || {};
+    el.innerHTML = `<div class="notice notice-success"><strong>Account Activated Successfully</strong></div>
+      <h1 style="font-size:1.3rem;font-weight:700;margin-bottom:0.4rem;">Welcome to ${esc(acc.companyName || 'Your Company')}</h1>
+      <p style="font-size:0.875rem;color:var(--text-muted);margin-bottom:1.25rem;">
+        Your Company Admin account (<strong>${esc(acc.email || '')}</strong>) is now active. Sign in with your new password to access your workspace.
+      </p>
+      <button type="button" id="btn_act_go_login" class="btn btn-primary" style="width:100%;">Sign In to Company Workspace</button>`;
+    $('btn_act_go_login').onclick = () => {
+      if (window.history && window.history.replaceState) window.history.replaceState(null, '', '/');
+      $('view_activate').classList.add('hidden');
+      init();
+    };
+    return;
+  }
+
+  if (a.phase !== 'valid' && a.phase !== 'submitting') {
+    const stateMeta = {
+      invalid: { cls: 'notice-danger', title: 'Invalid Activation Link', desc: a.errorMsg || 'This activation link is invalid or malformed.' },
+      expired: { cls: 'notice-warn', title: 'Invitation Expired', desc: a.errorMsg || 'This activation link has expired. Ask your Platform Owner to issue a new invitation.' },
+      revoked: { cls: 'notice-danger', title: 'Invitation Revoked', desc: a.errorMsg || 'This invitation has been revoked and can no longer be used.' },
+      superseded: { cls: 'notice-warn', title: 'Invitation Superseded', desc: a.errorMsg || 'A newer invitation was issued for your account. Please use the latest invitation link.' },
+      already_activated: { cls: 'notice-info', title: 'Already Activated', desc: a.errorMsg || 'Your Company Admin account is already active. Please sign in.' },
+      tenant_ineligible: { cls: 'notice-danger', title: 'Account Not Eligible', desc: a.errorMsg || 'This company account is currently ineligible for activation.' },
+      rate_limited: { cls: 'notice-warn', title: 'Too Many Attempts', desc: a.errorMsg || 'Too many requests detected. Please wait a few minutes and try again.' },
+      network_error: { cls: 'notice-danger', title: 'Network Connection Error', desc: a.errorMsg || 'Unable to reach the server. Please check your connection and retry.' },
+      error: { cls: 'notice-danger', title: 'Activation Unavailable', desc: a.errorMsg || 'Unable to process this activation request safely.' }
+    };
+    const meta = stateMeta[a.phase] || stateMeta.error;
+    const companyLine = a.data && a.data.companyName ? `<div class="act-meta-card"><strong>Company:</strong> ${esc(a.data.companyName)}</div>` : '';
+    el.innerHTML = `<h1 style="font-size:1.3rem;font-weight:700;margin-bottom:0.75rem;">${esc(meta.title)}</h1>
+      ${companyLine}
+      <div class="notice ${meta.cls}">${esc(meta.desc)}</div>
+      ${a.phase === 'network_error' ? `<button type="button" id="btn_act_retry" class="btn btn-secondary" style="width:100%;margin-bottom:0.6rem;">Retry Validation</button>` : ''}
+      ${goToLoginBtn}`;
+    if ($('btn_act_retry')) $('btn_act_retry').onclick = loadActivationView;
+    $('btn_act_go_login').onclick = () => {
+      if (window.history && window.history.replaceState) window.history.replaceState(null, '', '/');
+      $('view_activate').classList.add('hidden');
+      init();
+    };
+    return;
+  }
+
+  const inv = (a.data && a.data.invitation) || {};
+  const errP = a.fieldErrors.password ? `<div class="field-error">${esc(a.fieldErrors.password)}</div>` : '';
+  const errC = a.fieldErrors.confirmPassword ? `<div class="field-error">${esc(a.fieldErrors.confirmPassword)}</div>` : '';
+  const topErr = a.errorMsg ? `<div class="notice notice-danger">${esc(a.errorMsg)}</div>` : '';
+  const isBusy = a.phase === 'submitting';
+
+  el.innerHTML = `<h1 style="font-size:1.35rem;font-weight:700;margin-bottom:0.35rem;">Activate Company Admin</h1>
+    <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem;">Set a strong password to complete your initial Company Admin setup.</p>
+    <div class="act-meta-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+        <strong>${esc(inv.companyName || '')}</strong>
+        <span class="badge badge-invited">VALID INVITATION</span>
+      </div>
+      <div><strong>Admin:</strong> ${esc(inv.adminName || 'Company Admin')}</div>
+      <div><strong>Email:</strong> ${esc(inv.email || '')}</div>
+      <div><strong>Role:</strong> ${esc(inv.roleLabel || 'Company Admin')}</div>
+    </div>
+    ${topErr}
+    <form id="form_activate_admin">
+      <div class="form-group">
+        <label class="form-label" for="act_password">Create Password <span class="req">*</span></label>
+        <input type="password" id="act_password" autocomplete="new-password" required ${isBusy ? 'disabled' : ''} placeholder="Minimum 12 characters">
+        <div class="pwd-meter"><div id="act_pwd_fill" class="pwd-fill"></div></div>
+        <ul class="pwd-req-list">
+          <li id="req_len">12+ characters</li>
+          <li id="req_upper">Uppercase (A-Z)</li>
+          <li id="req_lower">Lowercase (a-z)</li>
+          <li id="req_digit">Number (0-9)</li>
+          <li id="req_special">Special character</li>
+        </ul>
+        ${errP}
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="act_confirm_password">Confirm Password <span class="req">*</span></label>
+        <input type="password" id="act_confirm_password" autocomplete="new-password" required ${isBusy ? 'disabled' : ''} placeholder="Re-enter password">
+        ${errC}
+      </div>
+      <button type="submit" id="btn_act_submit" class="btn btn-primary" style="width:100%;" ${isBusy ? 'disabled' : ''}>
+        ${isBusy ? 'Activating Account...' : 'Activate Company Admin Account'}
+      </button>
+    </form>`;
+
+  const updatePwdMeter = () => {
+    const val = $('act_password').value;
+    const res = evaluatePasswordStrength(val);
+    const fill = $('act_pwd_fill');
+    const pct = Math.round((res.score / 5) * 100);
+    fill.style.width = `${pct}%`;
+    fill.style.background = res.score <= 2 ? 'var(--danger)' : (res.score <= 4 ? 'var(--warning)' : 'var(--success)');
+    $('req_len').className = res.checks.len ? 'pwd-req-met' : '';
+    $('req_upper').className = res.checks.upper ? 'pwd-req-met' : '';
+    $('req_lower').className = res.checks.lower ? 'pwd-req-met' : '';
+    $('req_digit').className = res.checks.digit ? 'pwd-req-met' : '';
+    $('req_special').className = res.checks.special ? 'pwd-req-met' : '';
+  };
+
+  if ($('act_password')) {
+    $('act_password').oninput = updatePwdMeter;
+  }
+
+  $('form_activate_admin').onsubmit = async e => {
+    e.preventDefault();
+    if (state.act.phase === 'submitting') return;
+    const pwd = $('act_password').value;
+    const cpwd = $('act_confirm_password').value;
+    const strength = evaluatePasswordStrength(pwd);
+    const fErr = {};
+    if (!strength.allMet) fErr.password = 'Password must be 12–128 chars with uppercase, lowercase, number, and special character.';
+    if (pwd !== cpwd) fErr.confirmPassword = 'Passwords do not match.';
+    if (Object.keys(fErr).length > 0) {
+      state.act.fieldErrors = fErr;
+      state.act.errorMsg = '';
+      renderActivationView();
+      $('act_password').value = pwd;
+      $('act_confirm_password').value = cpwd;
+      updatePwdMeter();
+      return;
+    }
+
+    state.act.phase = 'submitting';
+    state.act.fieldErrors = {};
+    state.act.errorMsg = '';
+    renderActivationView();
+
+    try {
+      const res = await fetch('/api/v1/admin/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: state.act.token, password: pwd, confirmPassword: cpwd })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        state.act.token = '';
+        state.act.phase = 'success';
+        state.act.data = data;
+        renderActivationView();
+        return;
+      }
+      if (res.status === 429) {
+        state.act.phase = 'rate_limited';
+        state.act.errorMsg = data.message;
+      } else if (data.error === 'INVITATION_EXPIRED') {
+        state.act.phase = 'expired';
+        state.act.errorMsg = data.message;
+      } else if (data.error === 'INVITATION_REVOKED') {
+        state.act.phase = 'revoked';
+        state.act.errorMsg = data.message;
+      } else if (data.error === 'INVITATION_SUPERSEDED') {
+        state.act.phase = 'superseded';
+        state.act.errorMsg = data.message;
+      } else if (data.error === 'INVITATION_ALREADY_USED') {
+        state.act.phase = 'already_activated';
+        state.act.errorMsg = data.message;
+      } else if (data.error === 'TENANT_INELIGIBLE') {
+        state.act.phase = 'tenant_ineligible';
+        state.act.errorMsg = data.message;
+      } else if (res.status === 400 && data.errors) {
+        state.act.phase = 'valid';
+        state.act.fieldErrors = data.errors;
+        state.act.errorMsg = data.message;
+      } else {
+        state.act.phase = 'valid';
+        state.act.errorMsg = data.message || 'Activation failed. Please verify your inputs.';
+      }
+      renderActivationView();
+    } catch (_) {
+      state.act.phase = 'network_error';
+      state.act.errorMsg = 'Network error while activating account.';
+      renderActivationView();
+    }
+  };
+}
+
+async function loadActivationView() {
+  if (!state.act.token) {
+    state.act.phase = 'invalid';
+    state.act.errorMsg = 'No activation token was found in the URL.';
+    renderActivationView();
+    return;
+  }
+  state.act.phase = 'loading';
+  state.act.errorMsg = '';
+  state.act.fieldErrors = {};
+  renderActivationView();
+
+  try {
+    const res = await fetch('/api/v1/admin/invitations/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: state.act.token })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 429) {
+      state.act.phase = 'rate_limited';
+      state.act.errorMsg = data.message;
+    } else if (data.state) {
+      state.act.phase = data.state;
+      state.act.data = data;
+      state.act.errorMsg = data.message || '';
+    } else if (!res.ok) {
+      state.act.phase = 'invalid';
+      state.act.errorMsg = data.message || 'Invalid or expired activation token.';
+    } else {
+      state.act.phase = 'error';
+      state.act.errorMsg = 'Unexpected validation response.';
+    }
+  } catch (_) {
+    state.act.phase = 'network_error';
+    state.act.errorMsg = 'Network error while verifying invitation link.';
+  }
+  renderActivationView();
+}
+
 async function init() {
+  const actLoc = extractActivationTokenFromLocation();
+  if (actLoc.isActivationRoute) {
+    state.act.token = actLoc.token;
+    $('view_login').classList.add('hidden');
+    $('app_shell').classList.add('hidden');
+    $('view_activate').classList.remove('hidden');
+    await loadActivationView();
+    return;
+  }
+  $('view_activate').classList.add('hidden');
+
   if (!state.token) {
     $('view_login').classList.remove('hidden');
     $('app_shell').classList.add('hidden');
@@ -622,8 +897,13 @@ async function submitOnboarding(isDraft = false) {
 
 async function openTenantDetails(tenantId) {
   try {
-    const res = await api(`/api/v1/owner/tenants/${tenantId}`);
+    const [res, actRes] = await Promise.all([
+      api(`/api/v1/owner/tenants/${tenantId}`),
+      api(`/api/v1/owner/tenants/${tenantId}/admin-activation`).catch(() => null)
+    ]);
     state.detailTenant = res;
+    state.detailActivation = actRes;
+    state.devActivationPreview = null;
     state.detailTab = 'info';
     $('det_title').textContent = res.tenant.company_name;
     $('det_subtitle').textContent = `Code: ${res.tenant.company_code} • Status: ${res.tenant.status.toUpperCase()} • Onboarding: ${res.tenant.onboarding_status.toUpperCase()}`;
@@ -636,7 +916,7 @@ function renderDetailsTabs() {
   const tabs = [
     ['info', 'Company Info'], ['commercial', 'Commercials'], ['limits', 'Limits'],
     ['modules', 'Products & Modules'], ['subscription', 'Subscription'],
-    ['admin', 'Admin Contact'], ['audit', 'Agreements & Audit']
+    ['admin', 'Admin Activation'], ['audit', 'Agreements & Audit']
   ];
   $('det_tabs').innerHTML = tabs.map(([k, lbl]) =>
     `<button class="step-btn ${state.detailTab === k ? 'active' : ''}" data-dtab="${k}">${lbl}</button>`
@@ -646,11 +926,13 @@ function renderDetailsTabs() {
   });
 
   const d = state.detailTenant;
+  const act = state.detailActivation;
   const body = $('det_body');
   if (state.detailTab === 'info') {
     const t = d.tenant;
+    const lc = act ? act.lifecycleStatus : 'NOT_INVITED';
     body.innerHTML = `<div class="grid-2">
-      <div><strong>Legal Name:</strong> ${esc(t.legal_name)}<br><strong>GSTIN:</strong> ${esc(t.gst_number || '—')}<br><strong>PAN:</strong> ${esc(t.pan_number || '—')}<br><strong>Industry:</strong> ${esc(t.industry || '—')}</div>
+      <div><strong>Legal Name:</strong> ${esc(t.legal_name)}<br><strong>GSTIN:</strong> ${esc(t.gst_number || '—')}<br><strong>PAN:</strong> ${esc(t.pan_number || '—')}<br><strong>Industry:</strong> ${esc(t.industry || '—')}<br><strong>Admin Activation:</strong> <span class="badge badge-${esc(lc.toLowerCase())}">${esc(lc)}</span></div>
       <div><strong>Address:</strong> ${esc(t.address_line1 || '')}, ${esc(t.city || '')}, ${esc(t.state || '')} - ${esc(t.pincode || '')}<br><strong>Contact:</strong> ${esc(t.contact_person)} (${esc(t.contact_email)}, ${esc(t.contact_phone)})</div>
     </div>`;
   } else if (state.detailTab === 'commercial') {
@@ -672,14 +954,175 @@ function renderDetailsTabs() {
     const s = d.subscription || {};
     body.innerHTML = `<p><strong>Name:</strong> ${esc(s.subscription_name)}<br><strong>Status:</strong> <span class="badge badge-${esc(s.status)}">${esc(s.status)}</span><br><strong>Start:</strong> ${esc(s.start_date)} | <strong>Renewal:</strong> ${esc(s.renewal_date)}</p>`;
   } else if (state.detailTab === 'admin') {
-    const a = d.adminContact || {};
-    body.innerHTML = `<div class="notice notice-warn">Invitation Status: <strong>${esc(a.invitation_status || 'pending_phase_3')}</strong></div>
-      <p><strong>Name:</strong> ${esc(a.full_name)}<br><strong>Email:</strong> ${esc(a.email)}<br><strong>Mobile:</strong> ${esc(a.mobile)}<br><strong>Designation:</strong> ${esc(a.designation)}</p>`;
+    renderOwnerAdminActivationTab(body);
   } else {
     const o = d.onboarding || {};
     body.innerHTML = `<p><strong>Agreement Status:</strong> ${esc(o.agreement_status)} | <strong>Notes:</strong> ${esc(o.document_notes || '—')}</p>
       <h4 style="margin:1rem 0 0.5rem;">Recent Audit History</h4>
       <table><thead><tr><th>Action</th><th>Actor</th><th>Timestamp</th></tr></thead><tbody>${(d.auditLogs || []).map(l => `<tr><td>${esc(l.action)}</td><td>${esc(l.actor_email)}</td><td>${esc(l.created_at)}</td></tr>`).join('')}</tbody></table>`;
+  }
+}
+
+function renderOwnerAdminActivationTab(body) {
+  const d = state.detailTenant;
+  const act = state.detailActivation || {};
+  const t = d.tenant || {};
+  const sub = act.subscription || d.subscription || {};
+  const contact = act.adminContact || d.adminContact || {};
+  const lifecycle = act.lifecycleStatus || 'NOT_INVITED';
+  const activeInv = act.activeInvitation;
+  const latestInv = act.latestInvitation;
+  const activated = act.activatedAdmin;
+  const history = act.invitations || [];
+
+  const lifecycleLower = lifecycle.toLowerCase();
+  const canCreate = lifecycle === 'NOT_INVITED' || lifecycle === 'EXPIRED' || lifecycle === 'REVOKED';
+  const isPending = lifecycle === 'INVITED' && activeInv;
+
+  let actionHtml = '';
+  if (lifecycle === 'ACTIVATED' && activated) {
+    actionHtml = `<div class="notice notice-success">
+        <strong>Company Admin Activated</strong><br>
+        Account: <strong>${esc(activated.full_name)}</strong> (${esc(activated.email)}) • Role: <code>${esc(activated.role)}</code> • Status: <strong>${esc(activated.user_status)}</strong><br>
+        Activated At: <strong>${esc(activated.activated_at || (latestInv && latestInv.acceptedAt) || '—')}</strong>
+      </div>`;
+  } else if (isPending) {
+    actionHtml = `<div class="billing-box" style="margin-bottom:1rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap;gap:0.5rem;">
+          <strong>Pending Invitation Details</strong>
+          <span class="badge badge-invited">INVITED</span>
+        </div>
+        <div class="billing-row"><span>Invited Email</span><strong>${esc(activeInv.email)}</strong></div>
+        <div class="billing-row"><span>Created At</span><span>${esc(activeInv.createdAt)}</span></div>
+        <div class="billing-row"><span>Expires At</span><span>${esc(activeInv.expiresAt)}</span></div>
+        <div class="billing-row"><span>Delivery Status</span><strong>${esc(activeInv.deliveryStatus)} (${esc(activeInv.deliveryProvider || 'none')})</strong></div>
+        <div class="billing-row"><span>Resend Count</span><span>${esc(activeInv.resendCount)}</span></div>
+        <div style="margin-top:1rem;display:flex;gap:0.65rem;flex-wrap:wrap;align-items:flex-end;">
+          <button type="button" id="btn_inv_resend" class="btn btn-primary btn-sm">Resend Invitation</button>
+          <div style="display:flex;gap:0.45rem;align-items:center;flex:1;min-width:220px;">
+            <input type="text" id="inp_revoke_reason" placeholder="Optional revocation reason..." style="padding:0.35rem 0.6rem;font-size:0.8rem;">
+            <button type="button" id="btn_inv_revoke" class="btn btn-danger btn-sm">Revoke Invitation</button>
+          </div>
+        </div>
+      </div>`;
+  } else if (canCreate) {
+    const btnLabel = lifecycle === 'NOT_INVITED' ? 'Invite Company Admin' : 'Create New Invitation';
+    const noteHtml = lifecycle === 'EXPIRED'
+      ? `<div class="notice notice-warn">Previous invitation expired${latestInv ? ` on ${esc(latestInv.expiresAt)}` : ''}. Create a fresh invitation below.</div>`
+      : (lifecycle === 'REVOKED'
+        ? `<div class="notice notice-danger">Previous invitation was revoked${latestInv && latestInv.revokedAt ? ` on ${esc(latestInv.revokedAt)}` : ''}${latestInv && latestInv.revokedReason ? ` (${esc(latestInv.revokedReason)})` : ''}. Create a new invitation below.</div>`
+        : `<div class="notice notice-info">Company Admin has not been invited yet. Generate a single-use cryptographic activation link.</div>`);
+    actionHtml = `${noteHtml}
+      <div class="billing-box" style="margin-bottom:1rem;">
+        <div class="grid-3">
+          <div class="form-group"><label class="form-label" for="inp_inv_name">Admin Name</label><input type="text" id="inp_inv_name" value="${esc(contact.full_name || t.contact_person || '')}"></div>
+          <div class="form-group"><label class="form-label" for="inp_inv_email">Admin Email</label><input type="email" id="inp_inv_email" value="${esc(contact.email || t.contact_email || '')}"></div>
+          <div class="form-group"><label class="form-label" for="inp_inv_days">Expires In (Days)</label><input type="number" id="inp_inv_days" min="1" max="30" value="7"></div>
+        </div>
+        <button type="button" id="btn_inv_create" class="btn btn-primary btn-sm">${btnLabel}</button>
+      </div>`;
+  }
+
+  const devPreviewHtml = state.devActivationPreview && state.devActivationPreview.activationUrl
+    ? `<div class="notice notice-warn" style="margin-bottom:1rem;">
+        <strong>Development Activation Link Preview (Local Testing Only)</strong><br>
+        <div style="font-size:0.78rem;margin:0.35rem 0;word-break:break-all;"><code>${esc(state.devActivationPreview.activationUrl)}</code></div>
+        <div style="display:flex;gap:0.5rem;margin-top:0.45rem;">
+          <button type="button" id="btn_copy_dev_url" class="btn btn-secondary btn-sm">Copy Link</button>
+          <a href="${esc(state.devActivationPreview.activationUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">Open Activation Page</a>
+        </div>
+      </div>` : '';
+
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:0.5rem;">
+      <div>
+        <div style="font-weight:700;font-size:1rem;">${esc(t.company_name)} (<code>${esc(t.company_code)}</code>)</div>
+        <div style="font-size:0.82rem;color:var(--text-muted);">Company: ${esc(t.status)} • Subscription: ${esc(sub.status || '—')} (${esc(sub.start_date || '—')} to ${esc(sub.renewal_date || '—')})</div>
+      </div>
+      <span class="badge badge-${esc(lifecycleLower)}">${esc(lifecycle)}</span>
+    </div>
+    <div class="act-meta-card">
+      <strong>Designated Contact:</strong> ${esc(contact.full_name || '—')} (${esc(contact.email || '—')}) • Mobile: ${esc(contact.mobile || '—')} • Designation: ${esc(contact.designation || 'Company Admin')}
+    </div>
+    ${actionHtml}
+    ${devPreviewHtml}
+    <h4 style="margin:1.25rem 0 0.5rem;font-size:0.95rem;">Invitation &amp; Activation History</h4>
+    ${history.length === 0
+      ? '<p style="font-size:0.84rem;color:var(--text-muted);">No invitations issued yet.</p>'
+      : `<div class="table-wrap"><table>
+          <thead><tr><th>Status</th><th>Email</th><th>Delivery</th><th>Resends</th><th>Created</th><th>Expires</th><th>Outcome</th></tr></thead>
+          <tbody>${history.map(h => `<tr>
+            <td><span class="badge badge-${esc(h.status)}">${esc(h.status)}</span></td>
+            <td>${esc(h.email)}</td>
+            <td>${esc(h.deliveryStatus)}</td>
+            <td>${esc(h.resendCount)}</td>
+            <td>${esc(h.createdAt)}</td>
+            <td>${esc(h.expiresAt)}</td>
+            <td>${esc(h.acceptedAt ? 'Activated: ' + h.acceptedAt : (h.revokedAt ? 'Revoked: ' + h.revokedAt + (h.revokedReason ? ' (' + h.revokedReason + ')' : '') : (h.supersededAt ? 'Superseded: ' + h.supersededAt : '—')))}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}`;
+
+  if ($('btn_copy_dev_url')) {
+    $('btn_copy_dev_url').onclick = () => {
+      if (navigator.clipboard) navigator.clipboard.writeText(state.devActivationPreview.activationUrl);
+      toast('Development activation link copied');
+    };
+  }
+
+  if ($('btn_inv_create')) {
+    $('btn_inv_create').onclick = async () => {
+      const btn = $('btn_inv_create');
+      btn.disabled = true; btn.textContent = 'Creating...';
+      try {
+        const res = await api(`/api/v1/owner/tenants/${t.id}/admin-invitations`, {
+          method: 'POST',
+          headers: { 'X-Idempotency-Key': crypto.randomUUID() },
+          body: JSON.stringify({
+            fullName: $('inp_inv_name').value,
+            email: $('inp_inv_email').value,
+            expiresInDays: Number($('inp_inv_days').value) || 7
+          })
+        });
+        toast(res.message);
+        state.detailActivation = await api(`/api/v1/owner/tenants/${t.id}/admin-activation`);
+        state.devActivationPreview = res.devActivationPreview || null;
+        renderDetailsTabs();
+      } catch (e) { toast(e.message, true); btn.disabled = false; renderDetailsTabs(); }
+    };
+  }
+
+  if ($('btn_inv_resend') && activeInv) {
+    $('btn_inv_resend').onclick = async () => {
+      const btn = $('btn_inv_resend');
+      btn.disabled = true; btn.textContent = 'Resending...';
+      try {
+        const res = await api(`/api/v1/owner/tenants/${t.id}/admin-invitations/${activeInv.id}/resend`, {
+          method: 'POST',
+          body: JSON.stringify({ expiresInDays: 7 })
+        });
+        toast(res.message);
+        state.detailActivation = await api(`/api/v1/owner/tenants/${t.id}/admin-activation`);
+        state.devActivationPreview = res.devActivationPreview || null;
+        renderDetailsTabs();
+      } catch (e) { toast(e.message, true); btn.disabled = false; }
+    };
+  }
+
+  if ($('btn_inv_revoke') && activeInv) {
+    $('btn_inv_revoke').onclick = async () => {
+      const btn = $('btn_inv_revoke');
+      btn.disabled = true; btn.textContent = 'Revoking...';
+      try {
+        const res = await api(`/api/v1/owner/tenants/${t.id}/admin-invitations/${activeInv.id}/revoke`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: $('inp_revoke_reason').value })
+        });
+        toast(res.message);
+        state.detailActivation = await api(`/api/v1/owner/tenants/${t.id}/admin-activation`);
+        state.devActivationPreview = null;
+        renderDetailsTabs();
+      } catch (e) { toast(e.message, true); btn.disabled = false; }
+    };
   }
 }
 

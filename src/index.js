@@ -18,6 +18,16 @@ const {
   handleListAuditLogs
 } = require('./routes/owner');
 const {
+  handleGetAdminActivation,
+  handleCreateAdminInvitation,
+  handleResendAdminInvitation,
+  handleRevokeAdminInvitation
+} = require('./routes/owner_invitations');
+const {
+  handleValidateAdminInvitation,
+  handleActivateAdminAccount
+} = require('./routes/admin_activation');
+const {
   handleGetProfile,
   handleUpdateSettings,
   handleListMembers,
@@ -26,11 +36,11 @@ const {
 } = require('./routes/tenant');
 
 // Global Security Headers
-function applySecurityHeaders(res) {
+function applySecurityHeaders(res, path = '') {
   const headers = new Headers(res.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('X-Frame-Options', 'DENY');
-  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('Referrer-Policy', path === '/activate' ? 'no-referrer' : 'strict-origin-when-cross-origin');
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   headers.set(
     'Content-Security-Policy',
@@ -81,9 +91,15 @@ async function handleRequest(req, env) {
     });
   }
 
-  // 1. PUBLIC AUTH ROUTES
+  // 1. PUBLIC AUTH & ADMIN ACTIVATION ROUTES
   if (path === '/api/v1/auth/login' && method === 'POST') {
     return await handleLogin(req, env);
+  }
+  if (path === '/api/v1/admin/invitations/validate' && method === 'POST') {
+    return await handleValidateAdminInvitation(req, env);
+  }
+  if (path === '/api/v1/admin/activate' && method === 'POST') {
+    return await handleActivateAdminAccount(req, env);
   }
 
   // 2. AUTHENTICATED ROUTES
@@ -145,6 +161,29 @@ async function handleRequest(req, env) {
       const statusMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)\/status$/);
       if (statusMatch && method === 'PATCH') {
         return await handleUpdateTenantStatus(req, env, user, statusMatch[1]);
+      }
+
+      const actStatusMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)\/admin-activation$/);
+      if (actStatusMatch && method === 'GET') {
+        return await handleGetAdminActivation(req, env, actStatusMatch[1]);
+      }
+
+      const inviteMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)\/admin-invitations$/);
+      if (inviteMatch && method === 'POST') {
+        return await handleCreateAdminInvitation(req, env, user, inviteMatch[1]);
+      }
+      if (inviteMatch && method === 'GET') {
+        return await handleGetAdminActivation(req, env, inviteMatch[1]);
+      }
+
+      const resendMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)\/admin-invitations\/([a-zA-Z0-9_-]+)\/resend$/);
+      if (resendMatch && method === 'POST') {
+        return await handleResendAdminInvitation(req, env, user, resendMatch[1], resendMatch[2]);
+      }
+
+      const revokeMatch = path.match(/^\/api\/v1\/owner\/tenants\/([a-zA-Z0-9_-]+)\/admin-invitations\/([a-zA-Z0-9_-]+)\/revoke$/);
+      if (revokeMatch && method === 'POST') {
+        return await handleRevokeAdminInvitation(req, env, user, revokeMatch[1], revokeMatch[2]);
       }
 
       if (path === '/api/v1/owner/audit-logs' && method === 'GET') {
@@ -214,8 +253,12 @@ async function handleRequest(req, env) {
     });
   }
 
-  // 3. STATIC ASSETS FALLBACK
+  // 3. STATIC ASSETS FALLBACK (Serve SPA shell cleanly at /activate without /index.html 307 redirect)
   if (env.ASSETS) {
+    if (method === 'GET' && path === '/activate') {
+      const rootAssetReq = new Request(new URL('/', req.url), { method: 'GET', headers: req.headers });
+      return await env.ASSETS.fetch(rootAssetReq);
+    }
     return await env.ASSETS.fetch(req);
   }
 
@@ -227,9 +270,10 @@ async function handleRequest(req, env) {
 
 export default {
   async fetch(req, env, ctx) {
+    const reqPath = (() => { try { return new URL(req.url).pathname; } catch (_) { return ''; } })();
     try {
       const response = await handleRequest(req, env);
-      return applySecurityHeaders(applyCorsHeaders(req, response, env));
+      return applySecurityHeaders(applyCorsHeaders(req, response, env), reqPath);
     } catch (err) {
       console.error('Unhandled Server Error:', err);
       const errRes = new Response(JSON.stringify({
@@ -239,7 +283,7 @@ export default {
         status: 500,
         headers: { 'Content-Type': 'application/json' }
       });
-      return applySecurityHeaders(applyCorsHeaders(req, errRes, env));
+      return applySecurityHeaders(applyCorsHeaders(req, errRes, env), reqPath);
     }
   }
 };

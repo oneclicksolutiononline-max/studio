@@ -212,7 +212,11 @@ tr:hover td { background: #f8fafc; }
 .badge-trial { background: var(--primary-soft); color: var(--primary); }
 .badge-suspended, .badge-pending_payment { background: var(--warning-soft); color: var(--warning); }
 .badge-cancelled, .badge-owner { background: var(--danger-soft); color: var(--danger); }
-.badge-draft { background: #e2e8f0; color: #475569; }
+.badge-draft, .badge-not_invited, .badge-superseded { background: #e2e8f0; color: #475569; }
+.badge-invited, .badge-pending { background: var(--primary-soft); color: var(--primary); }
+.badge-activated { background: var(--success-soft); color: var(--success); }
+.badge-expired { background: var(--warning-soft); color: var(--warning); }
+.badge-revoked { background: var(--danger-soft); color: var(--danger); }
 
 /* Wizard Stepper */
 .stepper {
@@ -257,6 +261,16 @@ tr:hover td { background: #f8fafc; }
 }
 .notice-info { background: var(--primary-soft); border-color: #bfdbfe; color: #1e40af; }
 .notice-warn { background: var(--warning-soft); border-color: #fde68a; color: #92400e; }
+.notice-danger { background: var(--danger-soft); border-color: #fecaca; color: #991b1b; }
+.notice-success { background: var(--success-soft); border-color: #a7f3d0; color: #065f46; }
+
+/* Password Strength & Activation States */
+.pwd-meter { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 0.45rem 0 0.55rem; }
+.pwd-fill { height: 100%; width: 0%; transition: width 0.2s, background 0.2s; }
+.pwd-req-list { list-style: none; font-size: 0.78rem; color: var(--text-muted); display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem 0.75rem; margin-bottom: 1rem; }
+.pwd-req-met { color: var(--success); font-weight: 600; }
+.act-meta-card { background: #f8fafc; border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.9rem 1rem; margin-bottom: 1.15rem; font-size: 0.85rem; }
+.skeleton-bar { height: 14px; background: #e2e8f0; border-radius: 4px; margin-bottom: 0.65rem; opacity: 0.75; }
 
 /* Billing Breakdown Panel */
 .billing-box {
